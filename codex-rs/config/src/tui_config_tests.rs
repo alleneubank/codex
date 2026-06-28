@@ -4,6 +4,8 @@
 
 use crate::config_toml::ConfigToml;
 use crate::types::AltScreenMode;
+use crate::types::CustomStatusLineConfig;
+use crate::types::CustomStatusLineType;
 use crate::types::ModelAvailabilityNuxConfig;
 use crate::types::NotificationCondition;
 use crate::types::NotificationMethod;
@@ -14,6 +16,7 @@ use crate::types::Tui;
 use crate::types::TuiNotificationSettings;
 use crate::types::TuiPetAnchor;
 use pretty_assertions::assert_eq;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 
 #[test]
@@ -32,6 +35,36 @@ fn config_toml_deserializes_model_availability_nux() {
             .model_availability_nux,
         ModelAvailabilityNuxConfig {
             shown_count: HashMap::from([("gpt-bar".to_string(), 4), ("gpt-foo".to_string(), 2)]),
+        }
+    );
+}
+
+#[test]
+fn config_toml_deserializes_custom_status_line_command() {
+    let toml = r#"
+[tui.custom_status_line]
+type = "command"
+command = "/opt/statusline"
+padding = 1
+
+[tui.custom_status_line.env]
+STATUSLINE_MODE = "compact"
+"#;
+    let cfg: ConfigToml =
+        toml::from_str(toml).expect("TOML deserialization should succeed for custom status line");
+    let custom_status_line = cfg
+        .tui
+        .expect("tui config should deserialize")
+        .custom_status_line
+        .expect("custom status line should deserialize");
+
+    assert_eq!(
+        custom_status_line,
+        CustomStatusLineConfig {
+            kind: CustomStatusLineType::Command,
+            command: "/opt/statusline".to_string(),
+            env: BTreeMap::from([("STATUSLINE_MODE".to_string(), "compact".to_string())]),
+            padding: 1,
         }
     );
 }

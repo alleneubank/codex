@@ -212,7 +212,10 @@ impl App {
                 init.has_codex_backend_auth = false;
                 let models = ModelCatalog::new(Vec::new(), /*provider*/ None);
                 init.model_catalog = Arc::new(models.for_backend(owner, &mut self.provider_writes));
-                let runner = AppServerWorkspaceCommandRunner::new(server.request_handle());
+                let runner = AppServerWorkspaceCommandRunner::new(
+                    server.request_handle(),
+                    server.app_server_platform_os(),
+                );
                 init.workspace_command_runner = Some(Arc::new(runner));
                 init.model = None;
             }
