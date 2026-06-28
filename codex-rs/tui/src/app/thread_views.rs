@@ -312,9 +312,10 @@ impl ThreadViews {
     ) {
         self.current_mut().source = source;
         if address != self.selected {
-            let Some(view) = self.views.remove(&self.selected) else {
+            let Some(mut view) = self.views.remove(&self.selected) else {
                 unreachable!("the selected key always has a view");
             };
+            view.chat_widget.invalidate_custom_status_line_requests();
             self.views.insert(address, view);
             self.selected = address;
         }

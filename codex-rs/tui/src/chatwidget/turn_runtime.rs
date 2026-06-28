@@ -187,7 +187,9 @@ impl ChatWidget {
                 Some(runtime_metrics),
             ));
         }
-        self.turn_runtime_metrics = RuntimeMetricsSummary::default();
+        if from_replay {
+            self.turn_runtime_metrics = RuntimeMetricsSummary::default();
+        }
         if !from_replay {
             self.request_status_line_branch_refresh();
             self.request_status_line_git_summary_refresh();
@@ -209,7 +211,9 @@ impl ChatWidget {
             crate::terminal_program_status::ProgramStatus::Done
         };
         self.clear_safety_buffering();
+        // The custom statusline needs the completed turn's metrics during this refresh.
         self.update_task_running_state();
+        self.turn_runtime_metrics = RuntimeMetricsSummary::default();
         self.clear_turn_command_state();
         if !from_replay {
             let body = Notification::agent_turn_preview(&notification_response);
