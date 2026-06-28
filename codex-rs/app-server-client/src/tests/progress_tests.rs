@@ -37,6 +37,7 @@ async fn mcp_tool_call_progress_coalesces_while_next_event_is_paused() {
         command_tx,
         thread_permissions_reader: ThreadPermissionsReader::default(),
         event_rx,
+        platform_os: std::env::consts::OS.to_string(),
         worker_handle: tokio::spawn(async {}),
     };
     let send = |update| {

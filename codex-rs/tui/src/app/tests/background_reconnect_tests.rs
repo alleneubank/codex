@@ -35,10 +35,14 @@ async fn local_daemon_reconnects_while_cloud_keeps_its_draft() -> Result<()> {
     let settings = app.backend_settings();
     let daemon = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
-        serve_reconnect_requests(tokio_tungstenite::accept_async(stream).await?, |request| {
-            assert_eq!(request.method, "thread/loaded/list");
-            std::future::ready(None)
-        })
+        serve_reconnect_requests(
+            tokio_tungstenite::accept_async(stream).await?,
+            /*platform_os*/ None,
+            |request| {
+                assert_eq!(request.method, "thread/loaded/list");
+                std::future::ready(None)
+            },
+        )
         .await?;
         // The first retry reaches the daemon before it is ready to initialize.
         drop(listener.accept().await?);
@@ -51,6 +55,7 @@ async fn local_daemon_reconnects_while_cloud_keeps_its_draft() -> Result<()> {
         }});
         serve_reconnect_requests_with_config(
             tokio_tungstenite::accept_async(stream).await?,
+            /*platform_os*/ None,
             policy,
             |request| {
                 std::future::ready(Some(match request.method.as_str() {

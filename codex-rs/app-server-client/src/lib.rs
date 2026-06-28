@@ -263,6 +263,7 @@ pub struct InProcessAppServerClient {
     command_tx: mpsc::Sender<ClientCommand>,
     thread_permissions_reader: ThreadPermissionsReader,
     event_rx: event_queue::Receiver<InProcessServerEvent>,
+    platform_os: String,
     worker_handle: tokio::task::JoinHandle<()>,
 }
 
@@ -439,6 +440,7 @@ impl InProcessAppServerClient {
             command_tx,
             thread_permissions_reader,
             event_rx,
+            platform_os: std::env::consts::OS.to_string(),
             worker_handle,
         })
     }
@@ -559,6 +561,7 @@ impl InProcessAppServerClient {
             command_tx,
             thread_permissions_reader: _,
             event_rx,
+            platform_os: _platform_os,
             worker_handle,
         } = self;
         let mut worker_handle = worker_handle;
@@ -1080,6 +1083,7 @@ mod tests {
             serde_json::json!({
                 "userAgent": "codex_cli_rs/9.8.7-test (Test OS; x86_64) rust",
                 "codexHome": "/server/.codex",
+                "platformOs": "windows",
             }),
         )
         .await;
@@ -1533,6 +1537,7 @@ mod tests {
 
         assert_eq!(client.server_version(), Some("9.8.7-test"));
         assert_eq!(client.codex_home(), Some("/server/.codex"));
+        assert_eq!(client.platform_os(), Some("windows"));
         let client = AppServerClient::Remote(client);
         let response: GetAccountResponse = client
             .request_typed(ClientRequest::GetAccount {
@@ -2202,6 +2207,7 @@ mod tests {
             command_tx,
             thread_permissions_reader: ThreadPermissionsReader::default(),
             event_rx,
+            platform_os: std::env::consts::OS.to_string(),
             worker_handle,
         };
 
@@ -2311,6 +2317,7 @@ mod tests {
             command_tx,
             thread_permissions_reader: ThreadPermissionsReader::default(),
             event_rx,
+            platform_os: std::env::consts::OS.to_string(),
             worker_handle,
         };
 
