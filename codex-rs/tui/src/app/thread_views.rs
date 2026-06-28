@@ -113,7 +113,7 @@ impl ThreadView {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Address {
     Pending(BackendId),
     Thread(ThreadKey),
@@ -170,10 +170,17 @@ impl App {
 
     /// Bind the displayed widget to its server thread, or detach it during a transition.
     pub(super) fn bind_thread_view(&mut self, thread_id: Option<ThreadId>) {
-        self.thread_views.selected = match thread_id {
+        let selected = match thread_id {
             Some(id) => Address::Thread(self.thread_view_key(id)),
             None => Address::Pending(self.thread_views.selected.backend_id()),
         };
+        if self.thread_views.selected != selected {
+            self.thread_views
+                .current_mut()
+                .chat_widget
+                .invalidate_custom_status_line_requests();
+            self.thread_views.selected = selected;
+        }
     }
 }
 

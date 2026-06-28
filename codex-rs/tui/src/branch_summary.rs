@@ -616,8 +616,10 @@ mod tests {
         use codex_app_server_protocol::ClientRequest;
 
         let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 2);
-        let runner =
-            AppServerWorkspaceCommandRunner::new(AppServerClient::Cloud(client).request_handle());
+        let runner = AppServerWorkspaceCommandRunner::new(
+            AppServerClient::Cloud(client).request_handle(),
+            /*platform_os*/ None,
+        );
         let lookup = PullRequestLookup::Profile("work".into());
         // Leave the policy request unanswered and let Tokio advance to its deadline.
         assert_eq!(

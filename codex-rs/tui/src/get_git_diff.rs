@@ -416,7 +416,10 @@ mod tests {
             .await?;
         let profile = resumed.session.active_permission_profile.unwrap();
         assert_eq!(profile.id, "session-only");
-        let runner = AppServerWorkspaceCommandRunner::new(second.request_handle());
+        let runner = AppServerWorkspaceCommandRunner::new(
+            second.request_handle(),
+            second.app_server_platform_os(),
+        );
         let cwd = resumed.session.cwd.to_path_buf();
         assert!(runner.has_permission_profile(&cwd, "disk").await?);
         assert_eq!(
@@ -1163,10 +1166,16 @@ mod tests {
             ) {
                 assert!(!command.env.contains_key("GIT_CONFIG_COUNT"));
                 assert_eq!(command.timeout, Duration::from_secs(/*secs*/ 5));
-                assert_eq!(command.disable_output_cap, false);
+                assert_eq!(
+                    command.output_cap,
+                    crate::workspace_command::WorkspaceCommandOutputCap::Default
+                );
             } else {
                 assert_eq!(command.timeout, DIFF_COMMAND_TIMEOUT);
-                assert_eq!(command.disable_output_cap, true);
+                assert_eq!(
+                    command.output_cap,
+                    crate::workspace_command::WorkspaceCommandOutputCap::Disabled
+                );
             }
         }
     }
