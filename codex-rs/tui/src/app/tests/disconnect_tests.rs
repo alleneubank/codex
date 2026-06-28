@@ -42,22 +42,26 @@ async fn lost_mutation_reply_preserves_work_without_resubmitting() -> Result<()>
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
         let mut steered_message = None;
-        serve_reconnect_requests(tokio_tungstenite::accept_async(stream).await?, |request| {
-            let params = request.params.unwrap();
-            let message_id = params["clientUserMessageId"]
-                .as_str()
-                .expect("submission ID");
-            if request.method == "turn/steer" {
-                assert_eq!(params["expectedTurnId"], "finished");
-                steered_message = Some(message_id.to_owned());
-                return std::future::ready(Some(
-                    json!({"error": {"code": -32600, "message": "no active turn to steer"}}),
-                ));
-            }
-            assert_eq!(request.method, "turn/start");
-            assert_eq!(steered_message.as_deref(), Some(message_id));
-            std::future::ready(None)
-        })
+        serve_reconnect_requests(
+            tokio_tungstenite::accept_async(stream).await?,
+            /*platform_os*/ None,
+            |request| {
+                let params = request.params.unwrap();
+                let message_id = params["clientUserMessageId"]
+                    .as_str()
+                    .expect("submission ID");
+                if request.method == "turn/steer" {
+                    assert_eq!(params["expectedTurnId"], "finished");
+                    steered_message = Some(message_id.to_owned());
+                    return std::future::ready(Some(
+                        json!({"error": {"code": -32600, "message": "no active turn to steer"}}),
+                    ));
+                }
+                assert_eq!(request.method, "turn/start");
+                assert_eq!(steered_message.as_deref(), Some(message_id));
+                std::future::ready(None)
+            },
+        )
         .await
     });
     let mut session = AppServerSession::new(
@@ -431,6 +435,7 @@ async fn remote_disconnect_retires_voice_before_reconnecting() -> Result<()> {
 // Common framing/bootstrap for both transports. Returning None deliberately loses a reply.
 pub(super) async fn serve_reconnect_requests<S, F>(
     socket: tokio_tungstenite::WebSocketStream<S>,
+    platform_os: Option<&str>,
     respond: impl FnMut(JSONRPCRequest) -> F,
 ) -> Result<Vec<String>>
 where
@@ -439,6 +444,7 @@ where
 {
     serve_reconnect_requests_with_config(
         socket,
+        platform_os,
         json!({"result": {"config": {}, "origins": {}, "layers": []}}),
         respond,
     )
@@ -447,6 +453,7 @@ where
 
 async fn serve_reconnect_requests_with_config<S, F>(
     mut socket: tokio_tungstenite::WebSocketStream<S>,
+    platform_os: Option<&str>,
     config_read: serde_json::Value,
     mut respond: impl FnMut(JSONRPCRequest) -> F,
 ) -> Result<Vec<String>>
@@ -469,7 +476,10 @@ where
             tokio::time::resume();
         }
         let response = match request.method.as_str() {
-            "initialize" => Some(json!({"result": {"userAgent": "reconnect-test/2.0.0"}})),
+            "initialize" => Some(json!({"result": {
+                "userAgent": "reconnect-test/2.0.0",
+                "platformOs": platform_os,
+            }})),
             "account/read" => {
                 Some(json!({"result": {"account": null, "requiresOpenaiAuth": false}}))
             }
@@ -549,6 +559,7 @@ async fn reconnect_rechecks_managed_statusline_before_resuming_a_saved_provider(
             });
             serve_reconnect_requests_with_config(
                 tokio_tungstenite::accept_async(stream).await?,
+                /*platform_os*/ None,
                 config,
                 |request| std::future::ready(Some(match request.method.as_str() {
                     "thread/resume" => json!({"result": {
@@ -607,10 +618,14 @@ async fn lost_initial_thread_reply_keeps_startup_draft_offline() -> Result<()> {
             .restore_user_message_to_composer("startup draft".into());
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await?;
-            serve_reconnect_requests(tokio_tungstenite::accept_async(stream).await?, |request| {
-                assert_eq!(request.method, "thread/start");
-                std::future::ready(None)
-            })
+            serve_reconnect_requests(
+                tokio_tungstenite::accept_async(stream).await?,
+                /*platform_os*/ None,
+                |request| {
+                    assert_eq!(request.method, "thread/start");
+                    std::future::ready(None)
+                },
+            )
             .await
         });
         let mut session = AppServerSession::new(
@@ -685,46 +700,50 @@ async fn rejected_initial_thread_start_reconnects_and_submits_prompt_once() -> R
         let cwd = app.config.cwd.clone();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await?;
-            serve_reconnect_requests(tokio_tungstenite::accept_async(stream).await?, |request| {
-                let cwd = cwd.clone();
-                async move {
-                    assert_eq!(request.method, "thread/start");
-                    let params = request.params.as_ref().expect("thread/start params");
-                    assert_eq!(params["model"], "gpt-retry");
-                    assert_eq!(params["config"]["model_reasoning_effort"], "high");
-                    if reject_again {
-                        return Some(json!({"error": {
-                            "code": -32600,
-                            "message": "Server is draining; retry after reconnecting",
-                            "data": {"reason": "serverShuttingDown"}
-                        }}));
-                    }
-                    Some(json!({"result": {
-                        "thread": {
-                            "id": thread_id,
-                            "sessionId": thread_id,
-                            "preview": "startup prompt",
-                            "ephemeral": false,
+            serve_reconnect_requests(
+                tokio_tungstenite::accept_async(stream).await?,
+                /*platform_os*/ None,
+                |request| {
+                    let cwd = cwd.clone();
+                    async move {
+                        assert_eq!(request.method, "thread/start");
+                        let params = request.params.as_ref().expect("thread/start params");
+                        assert_eq!(params["model"], "gpt-retry");
+                        assert_eq!(params["config"]["model_reasoning_effort"], "high");
+                        if reject_again {
+                            return Some(json!({"error": {
+                                "code": -32600,
+                                "message": "Server is draining; retry after reconnecting",
+                                "data": {"reason": "serverShuttingDown"}
+                            }}));
+                        }
+                        Some(json!({"result": {
+                            "thread": {
+                                "id": thread_id,
+                                "sessionId": thread_id,
+                                "preview": "startup prompt",
+                                "ephemeral": false,
+                                "modelProvider": "test-provider",
+                                "createdAt": 1,
+                                "updatedAt": 1,
+                                "status": {"type": "idle"},
+                                "cwd": cwd,
+                                "cliVersion": "0.0.0",
+                                "source": "cli",
+                                "turns": []
+                            },
+                            "model": "gpt-retry",
                             "modelProvider": "test-provider",
-                            "createdAt": 1,
-                            "updatedAt": 1,
-                            "status": {"type": "idle"},
+                            "serviceTier": null,
                             "cwd": cwd,
-                            "cliVersion": "0.0.0",
-                            "source": "cli",
-                            "turns": []
-                        },
-                        "model": "gpt-retry",
-                        "modelProvider": "test-provider",
-                        "serviceTier": null,
-                        "cwd": cwd,
-                        "approvalPolicy": "never",
-                        "approvalsReviewer": "user",
-                        "sandbox": {"type": "dangerFullAccess"},
-                        "reasoningEffort": "high"
-                    }}))
-                }
-            })
+                            "approvalPolicy": "never",
+                            "approvalsReviewer": "user",
+                            "sandbox": {"type": "dangerFullAccess"},
+                            "reasoningEffort": "high"
+                        }}))
+                    }
+                },
+            )
             .await
         });
         let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;

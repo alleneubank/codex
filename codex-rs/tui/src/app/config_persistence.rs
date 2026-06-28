@@ -563,6 +563,8 @@ impl App {
         self.chat_widget.local_settings.tui.resume_cwd = self.local_settings.tui.resume_cwd;
         self.chat_widget.local_settings.tui.status_line_provider =
             self.local_settings.tui.status_line_provider.clone();
+        self.chat_widget.local_settings.tui.custom_status_line =
+            self.local_settings.tui.custom_status_line.clone();
         self.config = config;
         self.refresh_transcript_document_links();
         self.sync_dot_availability();
