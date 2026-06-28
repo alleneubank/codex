@@ -437,9 +437,14 @@ impl App {
                 &self.app_server_target,
                 app_server.server_version(),
             );
-        self.workspace_command_runner = Some(Arc::new(AppServerWorkspaceCommandRunner::new(
-            app_server.request_handle(),
-        )));
+        let workspace_command_runner: WorkspaceCommandRunner =
+            Arc::new(AppServerWorkspaceCommandRunner::new(
+                app_server.request_handle(),
+                app_server.app_server_platform_os(),
+            ));
+        self.chat_widget
+            .set_workspace_command_runner(workspace_command_runner.clone());
+        self.workspace_command_runner = Some(workspace_command_runner);
         self.file_search = FileSearchManager::new(search_dir, self.app_event_tx.clone());
     }
 
