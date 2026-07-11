@@ -1964,6 +1964,10 @@ impl BottomPane {
         self.composer.accepts_reconnect_shortcut()
     }
 
+    pub(crate) fn composer_history_search_active(&self) -> bool {
+        self.composer.history_search_active()
+    }
+
     pub(crate) fn composer_is_vim_enabled(&self) -> bool {
         self.composer.is_vim_enabled()
     }

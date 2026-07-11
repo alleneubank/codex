@@ -183,6 +183,7 @@ pub(super) struct ThreadComposerState {
     pub(super) text_elements: Vec<TextElement>,
     pub(super) mention_bindings: Vec<MentionBinding>,
     pub(super) pending_pastes: Vec<(String, String)>,
+    pub(super) cursor: usize,
 }
 
 impl ThreadComposerState {
@@ -193,6 +194,41 @@ impl ThreadComposerState {
             || !self.text_elements.is_empty()
             || !self.mention_bindings.is_empty()
             || !self.pending_pastes.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PromptStashRestore {
+    ManualOnly,
+    AwaitingTurnStart,
+    AwaitingAdmission(String),
+    OnIdleCompletion(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct PromptStash {
+    pub(super) composer: ThreadComposerState,
+    pub(super) restore: PromptStashRestore,
+}
+
+impl PromptStash {
+    pub(crate) fn bind_to_started_turn(&mut self, turn_id: &str) {
+        if self.restore == PromptStashRestore::AwaitingTurnStart {
+            self.restore = PromptStashRestore::OnIdleCompletion(turn_id.to_string());
+        }
+    }
+
+    pub(super) fn bind_to_admission(&mut self, client_id: &str, turn_id: &str) {
+        if self.is_awaiting_admission(client_id) {
+            self.restore = PromptStashRestore::OnIdleCompletion(turn_id.to_string());
+        }
+    }
+
+    pub(super) fn is_awaiting_admission(&self, client_id: &str) -> bool {
+        matches!(
+            &self.restore,
+            PromptStashRestore::AwaitingAdmission(pending) if pending == client_id
+        )
     }
 }
 
@@ -208,6 +244,7 @@ pub(crate) struct ThreadInputState {
     pub(super) safety_buffering_prompt: Option<UserMessage>,
     pub(super) safety_buffering_source: UserMessageSource,
     pub(crate) pending_steers: VecDeque<PendingSteer>,
+    pub(super) prompt_stash: Option<PromptStash>,
     pub(super) rejected_steers_queue: VecDeque<UserMessage>,
     pub(super) rejected_steer_sources: VecDeque<UserMessageSource>,
     pub(super) rejected_steer_history_records: VecDeque<UserMessageHistoryRecord>,
@@ -231,6 +268,32 @@ pub(crate) struct ThreadInputState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ThreadInputStateRestoreMode {
     pub(crate) preserve_in_flight_turn: bool,
+}
+
+impl ThreadInputState {
+    pub(crate) fn bind_prompt_stash_to_started_turn(&mut self, turn_id: &str) {
+        if let Some(stash) = self.prompt_stash.as_mut() {
+            stash.bind_to_started_turn(turn_id);
+        }
+    }
+
+    pub(crate) fn recover_prompt_stash_turn(&mut self, turns: &[codex_app_server_protocol::Turn]) {
+        let Some(stash) = self.prompt_stash.as_mut() else {
+            return;
+        };
+        let PromptStashRestore::AwaitingAdmission(expected) = &stash.restore else {
+            return;
+        };
+        if let Some(turn) = turns.iter().rev().find(|turn| {
+            turn.item_payloads().any(|item| {
+                matches!(item, codex_app_server_protocol::ThreadItemPayload::UserMessage {
+                    client_id: Some(client_id), ..
+                } if client_id == expected)
+            })
+        }) {
+            stash.restore = PromptStashRestore::OnIdleCompletion(turn.id.clone());
+        }
+    }
 }
 
 impl From<String> for UserMessage {
