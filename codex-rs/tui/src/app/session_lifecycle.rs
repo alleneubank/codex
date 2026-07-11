@@ -2285,6 +2285,11 @@ impl App {
                 .capture_thread_input_state()
         })
         .flatten();
+        let completed_turn_id = resumed
+            .turns
+            .last()
+            .filter(|turn| turn.status == TurnStatus::Completed)
+            .map(|turn| turn.id.clone());
         let mut confirmed_message_ids =
             super::thread_events::confirmed_user_message_ids(&resumed.turns, std::iter::empty());
         if let Some(channel) = owned_channel {
@@ -2373,6 +2378,11 @@ impl App {
                     .input_states
                     .remove(&backend_id.thread(resumed_thread_id)))
                 {
+                    if let Some(channel) =
+                        self.threads.thread_event_channels.get(&resumed_thread_id)
+                    {
+                        input.recover_prompt_stash_turn(&channel.store.lock().await.turns);
+                    }
                     // A successful resume is the authority for clearing the old rejection.
                     input.provider_error = None;
                     if !restored_blank_session {
@@ -2402,6 +2412,11 @@ impl App {
                             ThreadInputStateRestoreMode {
                                 preserve_in_flight_turn,
                             },
+                        );
+                    }
+                    if let Some(turn_id) = completed_turn_id {
+                        self.chat_widget.restore_prompt_stash_on_idle_completion(
+                            &turn_id, /*from_replay*/ true,
                         );
                     }
                     if let Some(settings) = pending_settings {
