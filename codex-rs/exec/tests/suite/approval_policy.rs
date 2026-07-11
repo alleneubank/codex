@@ -70,6 +70,10 @@ async fn exec_warns_about_human_approval_for_granular_policy() -> anyhow::Result
 async fn exec_preserves_on_request_for_auto_review_config() -> anyhow::Result<()> {
     let stderr = run_exec_with_auto_review_config(&[]).await?;
     assert!(
+        stderr.contains(&format!("OpenAI Codex v{}", codex_build_info::FORK_VERSION)),
+        "stderr missing release version in banner: {stderr}"
+    );
+    assert!(
         stderr.contains("approval: on-request"),
         "stderr missing preserved auto-review approval mode: {stderr}"
     );

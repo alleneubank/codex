@@ -3,6 +3,8 @@ load("//bazel/rules:runtime_package.bzl", "release_binary")
 
 codex_rust_crate(
     name = "code-mode-host",
+    binaries_with_build_commit = ["codex-code-mode-host"],
+    build_script_srcs = ["//codex-rs/build-info:stamp.rs"],
     crate_name = "codex_code_mode_host",
 )
 

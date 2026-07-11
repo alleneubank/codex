@@ -2,6 +2,8 @@ load("//:defs.bzl", "codex_rust_crate")
 
 codex_rust_crate(
     name = "exec",
+    binaries_with_build_commit = ["codex-exec"],
+    build_script_srcs = ["//codex-rs/build-info:stamp.rs"],
     crate_name = "codex_exec",
     integration_compile_data_extra = ["tests/fixtures/apply_patch_freeform_final.txt"],
     test_shard_counts = {
