@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use clap::ArgAction;
 use clap::Parser;
 use codex_otel::BlockingHttpService;
 use codex_otel::OtelProvider;
@@ -11,6 +12,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 const OTEL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 5);
 
 #[derive(Debug, Parser)]
+#[command(disable_version_flag = true)]
 struct Cli {
     #[arg(
         long,
@@ -35,6 +37,10 @@ struct Cli {
     /// `otel.trace_exporter` in app-server configuration.
     #[arg(long, value_name = "URL", conflicts_with = "otel_trace_listen")]
     otel_trace_exporter: Option<String>,
+
+    /// Print version information and exit.
+    #[arg(short = 'V', long = "version", action = ArgAction::SetTrue)]
+    version: bool,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -89,7 +95,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
+    codex_build_info::initialize!();
     let cli = Cli::parse();
+    if cli.version {
+        println!(
+            "codex-cli {}",
+            codex_build_info::BuildInfo::get().release_version()
+        );
+        return Ok(());
+    }
     if cli.codex_ui_plugin_process {
         return codex_code_mode_runtime::run_ui_sandbox().map_err(Into::into);
     }
@@ -100,7 +114,7 @@ fn build_trace_provider(endpoint: &str) -> anyhow::Result<OtelProvider> {
     BlockingHttpService {
         environment: "code-mode-host",
         name: "codex-code-mode-host",
-        version: env!("CARGO_PKG_VERSION"),
+        version: codex_build_info::FORK_VERSION,
     }
     .traces(endpoint)
     .map_err(|error| anyhow::anyhow!("failed to build code-mode host OTEL provider: {error}"))

@@ -27,14 +27,15 @@ pub(super) fn runtime_check() -> DoctorCheck {
     let arch = env::consts::ARCH;
     let platform = format!("{os}-{arch}");
     let install_method = install_method_name(&install_context);
+    let build_info = codex_build_info::BuildInfo::get();
     let mut details = vec![
-        format!("version: {}", env!("CARGO_PKG_VERSION")),
+        format!("version: {}", build_info.release_version()),
         format!("platform: {platform}"),
         format!(
             "install method: {}",
             describe_install_context(&install_context)
         ),
-        format!("commit: {}", build_commit()),
+        format!("commit: {}", build_info.build_commit()),
     ];
     push_path_detail(&mut details, "current executable", current_exe.as_deref());
 
@@ -138,8 +139,6 @@ fn search_provider(context: &InstallContext) -> &'static str {
     }
 }
 
-fn build_commit() -> &'static str {
-    option_env!("CODEX_BUILD_COMMIT")
-        .or(option_env!("GIT_COMMIT"))
-        .unwrap_or("unknown")
-}
+#[cfg(test)]
+#[path = "runtime_tests.rs"]
+mod tests;
