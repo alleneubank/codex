@@ -205,22 +205,26 @@ impl ChatWidget {
                     self.on_modal_or_popup_closed();
                 }
                 self.safety_recourse = None;
+                let turn_id = notification.turn.id.clone();
                 if from_replay {
-                    self.restore_realtime_transcripts_before_turn(&notification.turn.id);
+                    self.restore_realtime_transcripts_before_turn(&turn_id);
                 } else {
-                    self.anchor_realtime_transcripts_before_turn(&notification.turn.id);
+                    self.anchor_realtime_transcripts_before_turn(&turn_id);
                 }
                 if replay_kind.is_none() {
                     self.clear_misalignment_for_new_turn(
-                        &notification.turn.id,
+                        &turn_id,
                         MisalignmentTurnSource::ServerNotification,
                     );
                 }
                 if let Some(editor) = &mut self.bottom_pane.questions {
-                    editor.expire_before_turn(&notification.turn.id);
+                    editor.expire_before_turn(&turn_id);
                 }
                 self.turn_lifecycle.record_question_turn(&notification.turn);
-                self.turn_lifecycle.last_turn_id = Some(notification.turn.id);
+                if !matches!(replay_kind, Some(ReplayKind::ResumeInitialMessages)) {
+                    self.bind_prompt_stash_to_started_turn(&turn_id);
+                }
+                self.turn_lifecycle.last_turn_id = Some(turn_id);
                 self.last_non_retry_error = None;
                 if !matches!(replay_kind, Some(ReplayKind::ResumeInitialMessages)) {
                     self.warning_display_state.startup_complete = true;
@@ -694,6 +698,10 @@ impl ChatWidget {
                 self.on_task_complete(
                     last_agent_message.map(|(_, text)| text.to_owned()),
                     completion,
+                    replay_kind.is_some(),
+                );
+                self.restore_prompt_stash_on_idle_completion(
+                    &notification.turn.id,
                     replay_kind.is_some(),
                 );
             }
