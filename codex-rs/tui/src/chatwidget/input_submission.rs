@@ -624,6 +624,17 @@ impl ChatWidget {
         }
         self.dismiss_backend_banner_for_new_turn();
         self.note_realtime_typed_input(&submitted_message.text);
+        if let Some(stash) = self.prompt_stash.as_mut() {
+            if render_before_submit {
+                stash.restore =
+                    PromptStashRestore::AwaitingAdmission(client_user_message_id.clone());
+            } else if render_in_history {
+                stash.restore = PromptStashRestore::AwaitingTurnStart;
+            } else if let Some(turn_id) = &self.turn_lifecycle.last_turn_id {
+                // A steer can join the active turn without another TurnStarted.
+                stash.restore = PromptStashRestore::OnIdleCompletion(turn_id.clone());
+            }
+        }
         if render_in_history {
             // Pin the submitted selection, including a staged Cloud effort, before TurnStarted.
             self.turn_lifecycle.persistent_turn =

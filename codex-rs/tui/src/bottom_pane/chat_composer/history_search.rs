@@ -100,8 +100,7 @@ enum HistorySearchStatus {
 }
 
 impl ChatComposer {
-    #[cfg(test)]
-    pub(in crate::bottom_pane) fn history_search_active(&self) -> bool {
+    pub(crate) fn history_search_active(&self) -> bool {
         self.history_search.is_some()
     }
 

@@ -30,6 +30,19 @@ impl ChatWidget {
         turn: &AppCommand,
         client_id: &str,
     ) {
+        if let Some(stash) = self.prompt_stash.as_mut() {
+            match &receipt {
+                UserMessageAdmission::Started(turn_id)
+                | UserMessageAdmission::Steered(turn_id)
+                | UserMessageAdmission::StartResponse(turn_id) => {
+                    stash.bind_to_admission(client_id, turn_id);
+                }
+                UserMessageAdmission::Queued(_) if stash.is_awaiting_admission(client_id) => {
+                    stash.restore = PromptStashRestore::ManualOnly;
+                }
+                UserMessageAdmission::Queued(_) | UserMessageAdmission::Duplicate => {}
+            }
+        }
         if let UserMessageAdmission::Started(turn_id)
         | UserMessageAdmission::Steered(turn_id)
         | UserMessageAdmission::StartResponse(turn_id) = &receipt
@@ -173,6 +186,13 @@ impl ChatWidget {
     }
 
     pub(crate) fn restore_rejected_user_message(&mut self, client_id: &str, message: String) {
+        if let Some(stash) = self
+            .prompt_stash
+            .as_mut()
+            .filter(|stash| stash.is_awaiting_admission(client_id))
+        {
+            stash.restore = PromptStashRestore::ManualOnly;
+        }
         // Cloud preflight can discard a staged model when the account changes.
         if self.thread_params_mode == crate::ThreadParamsMode::Cloud {
             self.sync_model_commands();
