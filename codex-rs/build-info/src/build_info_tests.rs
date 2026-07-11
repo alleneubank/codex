@@ -30,8 +30,10 @@ fn packaged_runtime_uses_manifest_version() {
         /*method_override*/ None,
     );
 
+    let info = BuildInfo::resolve(&context, BUILD_COMMIT);
+    assert_eq!(info.release_version().to_string(), "1.2.3-alpha.4");
     assert_eq!(
-        BuildInfo::resolve(&context, BUILD_COMMIT),
+        info,
         BuildInfo {
             version: Version::parse("1.2.3-alpha.4").expect("valid release version"),
             build_commit: BUILD_COMMIT.to_string(),
@@ -49,8 +51,14 @@ fn unpackaged_runtime_uses_build_commit() {
         /*method_override*/ None,
     );
 
+    let info = BuildInfo::resolve(&context, BUILD_COMMIT);
+    assert_eq!(info.release_version().build.as_str(), "fork.0123456789ab",);
     assert_eq!(
-        BuildInfo::resolve(&context, BUILD_COMMIT),
+        BuildInfo::resolve(&context, "dev").release_version().build,
+        semver::BuildMetadata::EMPTY,
+    );
+    assert_eq!(
+        info,
         BuildInfo {
             version: Version::new(0, 0, 0),
             build_commit: BUILD_COMMIT.to_string(),

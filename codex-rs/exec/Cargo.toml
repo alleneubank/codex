@@ -26,6 +26,7 @@ anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 codex-arg0 = { workspace = true }
 codex-app-server-client = { workspace = true }
+codex-build-info = { workspace = true }
 codex-app-server-protocol = { workspace = true }
 codex-cloud-config = { workspace = true }
 codex-config = { workspace = true }
