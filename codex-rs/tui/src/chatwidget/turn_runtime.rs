@@ -217,6 +217,10 @@ impl ChatWidget {
 
         let had_pending_steers = !self.input_queue.pending_steers.is_empty();
         self.refresh_pending_input_preview();
+        let active_goal_continuing = self
+            .current_goal_status
+            .as_ref()
+            .is_some_and(GoalStatusState::is_active);
 
         if !from_replay && !self.has_queued_follow_up_messages() && !had_pending_steers {
             self.maybe_prompt_plan_implementation();
@@ -229,10 +233,6 @@ impl ChatWidget {
         if !from_replay {
             // Emit a notification only when the live agent is waiting for the user.
             let follow_up_started = self.maybe_send_next_queued_input();
-            let active_goal_continuing = self
-                .current_goal_status
-                .as_ref()
-                .is_some_and(GoalStatusState::is_active);
             if !follow_up_started
                 && !active_goal_continuing
                 && !self

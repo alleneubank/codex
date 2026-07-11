@@ -11,6 +11,19 @@ impl ChatWidget {
         turn: &AppCommand,
         client_id: &str,
     ) {
+        if let Some(stash) = self.prompt_stash.as_mut() {
+            match &receipt {
+                UserMessageAdmission::Started(turn_id)
+                | UserMessageAdmission::Steered(turn_id)
+                | UserMessageAdmission::StartResponse(turn_id) => {
+                    stash.bind_to_admission(client_id, turn_id);
+                }
+                UserMessageAdmission::Queued(_) if stash.is_awaiting_admission(client_id) => {
+                    stash.restore = PromptStashRestore::ManualOnly;
+                }
+                UserMessageAdmission::Queued(_) | UserMessageAdmission::Duplicate => {}
+            }
+        }
         if let UserMessageAdmission::Started(turn_id) | UserMessageAdmission::Steered(turn_id) =
             &receipt
             && (!self.turn_lifecycle.agent_turn_running
@@ -118,6 +131,13 @@ impl ChatWidget {
     }
 
     pub(crate) fn restore_rejected_user_message(&mut self, client_id: &str, message: String) {
+        if let Some(stash) = self
+            .prompt_stash
+            .as_mut()
+            .filter(|stash| stash.is_awaiting_admission(client_id))
+        {
+            stash.restore = PromptStashRestore::ManualOnly;
+        }
         if let Some((draft, history, _)) = self.take_submitted_message(client_id) {
             self.restore_user_message_to_composer(user_message_for_restore(draft, &history));
         }
