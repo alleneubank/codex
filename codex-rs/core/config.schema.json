@@ -5792,6 +5792,7 @@
               "scroll_down": null,
               "scroll_up": null,
               "skip_question": null,
+              "stash_prompt": null,
               "toggle_voice": null,
               "toggle_voice_mute": null
             },
@@ -6442,6 +6443,14 @@
           ],
           "description": "Skip the focused question."
         },
+        "stash_prompt": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Temporarily stash or restore the current composer draft."
+        },
         "toggle_voice": {
           "allOf": [
             {
@@ -7045,6 +7054,7 @@
             "scroll_down": null,
             "scroll_up": null,
             "skip_question": null,
+            "stash_prompt": null,
             "toggle_voice": null,
             "toggle_voice_mute": null
           }

@@ -2178,6 +2178,14 @@ impl App {
             &snapshot.turns,
             snapshot.events.iter(),
         );
+        if let Some(input) = snapshot.input_state.as_mut() {
+            input.recover_prompt_stash_turn(&snapshot.turns);
+        }
+        let completed_turn_id = snapshot
+            .turns
+            .last()
+            .filter(|turn| turn.status == TurnStatus::Completed)
+            .map(|turn| turn.id.clone());
         let recovered_input = snapshot
             .input_state
             .as_ref()
@@ -2222,6 +2230,10 @@ impl App {
                 .then(|| self.chat_widget.effective_collaboration_mode());
             self.chat_widget
                 .restore_reconnected_input(recovered_input, &confirmed_message_ids);
+            if let Some(turn_id) = completed_turn_id {
+                self.chat_widget
+                    .restore_prompt_stash_on_idle_completion(&turn_id, /*from_replay*/ true);
+            }
             if let Some(mode) = mode {
                 self.chat_widget.set_effective_collaboration_mode(mode);
             }
