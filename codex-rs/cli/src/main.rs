@@ -112,8 +112,9 @@ use codex_protocol::user_input::UserInput;
 /// If no subcommand is specified, options will be forwarded to the interactive CLI.
 #[derive(Debug, Parser)]
 #[clap(
+    name = "codex-cli",
     author,
-    version,
+    version = codex_build_info::BuildInfo::get().release_version().to_string(),
     // If a sub‑command is given, ignore requirements of the default args.
     subcommand_negates_reqs = true,
     // The executable is sometimes invoked via a platform‑specific name like
