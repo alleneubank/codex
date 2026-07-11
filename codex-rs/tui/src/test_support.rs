@@ -65,6 +65,22 @@ pub(crate) fn test_path_display(path: &str) -> String {
     test_path_buf(path).display().to_string()
 }
 
+pub(crate) fn normalize_snapshot_version(snapshot: impl AsRef<str>) -> String {
+    let placeholder = crate::version::CODEX_CLI_VERSION
+        .chars()
+        .map(|character| {
+            if character.is_ascii_digit() {
+                'X'
+            } else {
+                character
+            }
+        })
+        .collect::<String>();
+    snapshot
+        .as_ref()
+        .replace(crate::version::CODEX_CLI_VERSION, &placeholder)
+}
+
 pub(crate) fn session_source_cli<T>() -> T
 where
     T: DeserializeOwned,
@@ -121,3 +137,7 @@ pub(crate) fn image_generation_cell(
         Some(codex_utils_path_uri::PathConvention::native()),
     )
 }
+
+#[cfg(test)]
+#[path = "test_support_tests.rs"]
+mod tests;

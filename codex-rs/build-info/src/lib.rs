@@ -4,11 +4,14 @@ use std::fmt;
 use std::sync::OnceLock;
 
 use codex_install_context::InstallContext;
+use semver::BuildMetadata;
 use semver::Version;
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest;
 use sha2::Sha256;
+
+pub const FORK_VERSION: &str = include_str!("../../fork-version.txt").trim_ascii();
 
 static BUILD_INFO: OnceLock<BuildInfo> = OnceLock::new();
 
@@ -16,11 +19,15 @@ static BUILD_INFO: OnceLock<BuildInfo> = OnceLock::new();
 ///
 /// The environment lookup intentionally expands at the macro call site so Git
 /// changes invalidate only final binary actions, not this shared library.
-/// Cargo builds must supply STABLE_GIT_COMMIT in the build environment.
+/// Loose Cargo binaries can fall back to the commit at the time of compilation.
 #[macro_export]
 macro_rules! initialize {
     () => {
-        $crate::BuildInfo::initialize(option_env!("STABLE_GIT_COMMIT").unwrap_or("dev"));
+        $crate::BuildInfo::initialize(
+            option_env!("STABLE_GIT_COMMIT")
+                .or(option_env!("CODEX_FORK_GIT_COMMIT"))
+                .unwrap_or("dev"),
+        );
     };
 }
 
@@ -77,6 +84,26 @@ impl BuildInfo {
     /// Return the parsed package version, or `0.0.0` for a source build.
     pub fn version(&self) -> &Version {
         &self.version
+    }
+
+    /// Return the package version or the pinned fork version for a loose binary.
+    pub fn release_version(&self) -> Version {
+        if !self.is_source_build() {
+            return self.version.clone();
+        }
+
+        let mut version = Version::parse(FORK_VERSION).expect("valid fork version pin");
+        if self.build_commit.len() == 40
+            && self
+                .build_commit
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        {
+            let short_commit = self.build_commit[..12].to_ascii_lowercase();
+            version.build =
+                BuildMetadata::new(&format!("fork.{short_commit}")).expect("hexadecimal revision");
+        }
+        version
     }
 
     /// Format the version for a user-facing Codex header.
