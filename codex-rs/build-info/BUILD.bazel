@@ -2,5 +2,8 @@ load("//:defs.bzl", "codex_rust_crate")
 
 codex_rust_crate(
     name = "build-info",
+    compile_data = ["//codex-rs:fork-version.txt"],
     crate_name = "codex_build_info",
 )
+
+exports_files(["stamp.rs"])

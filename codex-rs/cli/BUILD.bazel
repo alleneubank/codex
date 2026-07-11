@@ -8,6 +8,7 @@ load("//bazel/rules:runtime_package.bzl", "release_binary")
 
 codex_rust_crate(
     name = "cli",
+    build_script_srcs = ["//codex-rs/build-info:stamp.rs"],
     binaries_with_build_commit = ["codex"],
     crate_name = "codex_cli",
     extra_binaries = [
