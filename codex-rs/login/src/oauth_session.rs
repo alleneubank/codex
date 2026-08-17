@@ -2,10 +2,11 @@
 //! Credential I/O runs off the async worker and writes retain the store lock through cancellation.
 //! Rotated credentials survive caller cancellation and remain pending until persistence succeeds.
 
+use codex_utils_home_dir::AuthHome;
+
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -124,7 +125,7 @@ enum RefreshOutcome {
 
 struct OAuthSessionState {
     config: OAuthSessionConfig,
-    codex_home: PathBuf,
+    auth_home: AuthHome,
     storage: OAuthSessionStorage,
     http_client: HttpClient,
     http_client_factory: HttpClientFactory,
@@ -194,7 +195,7 @@ impl OAuthSessionManager {
     /// Token grants never follow redirects or include primary-provider credentials or request logs.
     pub fn new(
         config: OAuthSessionConfig,
-        codex_home: PathBuf,
+        auth_home: AuthHome,
         http_client_factory: &HttpClientFactory,
         keyring: Arc<dyn KeyringStore>,
     ) -> io::Result<Self> {
@@ -207,9 +208,9 @@ impl OAuthSessionManager {
                 ClientRouteClass::Auth,
             )
             .map_err(|_| io::Error::other("failed to create provider OAuth HTTP client"))?;
-        let control = OAuthLoginControl::for_host(&codex_home, http_client_factory);
+        let control = OAuthLoginControl::for_host(&auth_home, http_client_factory);
         let session = control.session(
-            Self::storage_id(&codex_home, &config),
+            Self::storage_id(&auth_home, &config),
             config.credentials_store,
         );
         Ok(Self {
@@ -217,13 +218,13 @@ impl OAuthSessionManager {
             allow_interactive_login: true,
             state: Arc::new(OAuthSessionState {
                 storage: OAuthSessionStorage::new(
-                    codex_home.clone(),
+                    auth_home.clone(),
                     config.credentials_store,
                     keyring,
                 ),
                 config,
                 status_tx: control.status_tx.clone(),
-                codex_home,
+                auth_home,
                 http_client,
                 http_client_factory: http_client_factory.clone(),
             }),
@@ -416,7 +417,7 @@ impl OAuthSessionManager {
         cached: &mut OAuthSessionCache,
         policy: &RefreshPolicy,
     ) -> io::Result<RefreshOutcome> {
-        let credential_lock = Arc::new(storage::lock_credentials(&self.state.codex_home).await?);
+        let credential_lock = Arc::new(storage::lock_credentials(&self.state.auth_home).await?);
         // Recovery always rereads under the cross-process lock before choosing a token.
         // Even a replacement from storage must differ from the token rejected by this request.
         for _ in 0..2 {
@@ -492,7 +493,7 @@ impl OAuthSessionManager {
     /// Remove the stored grant and invalidate the cached credentials for this runtime.
     pub async fn logout(&self) -> io::Result<bool> {
         let mut cached = self.lock_cached_token().await?;
-        let credential_lock = storage::lock_credentials(&self.state.codex_home).await?;
+        let credential_lock = storage::lock_credentials(&self.state.auth_home).await?;
         let manager = self.clone();
         tokio::task::spawn_blocking(move || {
             let _credential_lock = credential_lock;
@@ -508,12 +509,12 @@ impl OAuthSessionManager {
 
     /// Stable, opaque identity of the issuer, client, audience, and scopes.
     pub fn credential_id(&self) -> String {
-        Self::storage_id(&self.state.codex_home, &self.state.config)
+        Self::storage_id(&self.state.auth_home, &self.state.config)
     }
 
-    fn storage_id(codex_home: &std::path::Path, config: &OAuthSessionConfig) -> String {
+    fn storage_id(auth_home: &AuthHome, config: &OAuthSessionConfig) -> String {
         let mut digest = Sha256::new();
-        digest.update(codex_home.to_string_lossy().as_bytes());
+        digest.update(auth_home.to_string_lossy().as_bytes());
         digest.update([0]);
         for value in [
             config.authorization_url.as_str(),
@@ -596,7 +597,7 @@ impl OAuthSessionManager {
 
         // Wait for user interaction without the store lock, then serialize issuance and
         // persistence with refreshes. Use the current stored token as the failed-save baseline.
-        let credential_lock = Arc::new(storage::lock_credentials(&self.state.codex_home).await?);
+        let credential_lock = Arc::new(storage::lock_credentials(&self.state.auth_home).await?);
         let stored = self.load_token_async().await?;
         if stored != cached.token {
             self.set_cached_token(cached, stored);

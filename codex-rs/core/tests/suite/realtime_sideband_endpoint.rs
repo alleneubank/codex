@@ -130,7 +130,7 @@ async fn voice_backend_uses_session_login(host: &str, case: &str) -> Result<()> 
     let home = Arc::new(tempfile::tempdir()?);
     let login = codex_login::AuthManager::from_auth_for_testing_with_home(
         CodexAuth::create_dummy_chatgpt_auth_for_testing(),
-        home.path().to_owned(),
+        codex_login::AuthHome::from_directory(home.path().to_owned()),
     );
     let gateway = super::client::ProviderAuthCommandFixture::fixed_token("gateway-token")?;
     let command = gateway.auth();

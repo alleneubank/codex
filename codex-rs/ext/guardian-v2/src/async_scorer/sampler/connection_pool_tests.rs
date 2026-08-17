@@ -518,9 +518,10 @@ impl WorkspaceRoutingResolver for RoutingPolicy {
 async fn sampling_uses_new_credentials_after_logout_and_login() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let home = tempfile::tempdir()?;
+    let auth_home = codex_login::AuthHome::from_directory(home.path().to_path_buf());
     let auth = AuthManager::from_auth_for_testing_with_home(
         CodexAuth::from_api_key("initial-key"),
-        home.path().to_path_buf(),
+        auth_home.clone(),
     );
     let server = responses::start_mock_server().await;
     let requests = responses::mount_sse_sequence(
@@ -552,7 +553,7 @@ async fn sampling_uses_new_credentials_after_logout_and_login() -> Result<()> {
 
     auth.logout().await?;
     codex_login::login_with_api_key(
-        home.path(),
+        &auth_home,
         "replacement-key",
         codex_login::AuthCredentialsStoreMode::File,
         codex_login::AuthKeyringBackendKind::default(),

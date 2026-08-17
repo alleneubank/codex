@@ -2,6 +2,8 @@
 //! Reports login progress before credential I/O and success only after persistence.
 //! Readiness I/O leaves the cache unlocked and preserves newer state.
 
+use codex_utils_home_dir::AuthHome;
+
 use super::*;
 use crate::oauth::DeviceAuthorizationOptions;
 use crate::oauth::authorize_device;
@@ -68,13 +70,13 @@ impl OAuthLoginControl {
     /// Returns the control shared across this runtime's provider configurations.
     pub fn for_runtime(runtime: &crate::AuthRuntimeConfig) -> Arc<Self> {
         Self::for_host(
-            &runtime.codex_home,
+            &runtime.auth_home,
             runtime.auth_route_config.http_client_factory(),
         )
     }
 
-    pub(super) fn for_host(codex_home: &std::path::Path, factory: &HttpClientFactory) -> Arc<Self> {
-        type Controls = Vec<(PathBuf, HttpClientFactory, Arc<OAuthLoginControl>)>;
+    pub(super) fn for_host(auth_home: &AuthHome, factory: &HttpClientFactory) -> Arc<Self> {
+        type Controls = Vec<(AuthHome, HttpClientFactory, Arc<OAuthLoginControl>)>;
         static CONTROLS: OnceLock<std::sync::Mutex<Controls>> = OnceLock::new();
         let mut controls = CONTROLS
             .get_or_init(std::sync::Mutex::default)
@@ -88,7 +90,7 @@ impl OAuthLoginControl {
         });
         if let Some((_, _, control)) = controls
             .iter()
-            .find(|(home, routes, _)| home == codex_home && routes == factory)
+            .find(|(home, routes, _)| home == auth_home && routes == factory)
         {
             return Arc::clone(control);
         }
@@ -97,11 +99,7 @@ impl OAuthLoginControl {
             explicit_login: AtomicBool::new(/*v*/ false),
             status_tx: broadcast::channel(/*capacity*/ 16).0,
         });
-        controls.push((
-            codex_home.to_path_buf(),
-            factory.clone(),
-            Arc::clone(&control),
-        ));
+        controls.push((auth_home.clone(), factory.clone(), Arc::clone(&control)));
         control
     }
 
@@ -150,13 +148,13 @@ impl OAuthSessionManager {
     pub fn try_start_login(&self) -> io::Result<OAuthLoginAttempt<'_>> {
         Ok(OAuthLoginAttempt {
             manager: self,
-            _lock: storage::try_lock_login(&self.state.codex_home, &self.credential_id())?,
+            _lock: storage::try_lock_login(&self.state.auth_home, &self.credential_id())?,
         })
     }
 
     /// Reuse a saved sign-in, or reserve a new one before releasing the store lock.
     pub async fn start_login_if_missing(&self) -> io::Result<Option<OAuthLoginAttempt<'_>>> {
-        let _store_lock = storage::lock_credentials(&self.state.codex_home).await?;
+        let _store_lock = storage::lock_credentials(&self.state.auth_home).await?;
         if self
             .load_token_async()
             .await?
@@ -194,7 +192,7 @@ impl OAuthSessionManager {
             // The startup manager is short-lived. Retry a failed save without
             // requesting another token or overwriting a newer sign-in.
             if cached.pending.is_some() {
-                let lock = Arc::new(storage::lock_credentials(&self.state.codex_home).await?);
+                let lock = Arc::new(storage::lock_credentials(&self.state.auth_home).await?);
                 self.reconcile_stored_token(&mut cached, &lock).await?;
             }
             return Ok(None);
@@ -202,7 +200,7 @@ impl OAuthSessionManager {
 
         // Refresh may have retried a rotated token. Reserve sign-in only for
         // the credential it actually rejected, while it is still current.
-        let _store_lock = storage::lock_credentials(&self.state.codex_home).await?;
+        let _store_lock = storage::lock_credentials(&self.state.auth_home).await?;
         if cached.login_required.is_none()
             || self.load_token_async().await? != cached.login_required
         {
@@ -214,7 +212,7 @@ impl OAuthSessionManager {
     /// Identifies the persisted sign-in without refreshing an expired access token.
     /// Refresh preserves this ID; explicit login creates a new one.
     pub async fn authorization_id(&self) -> io::Result<String> {
-        let _lock = storage::lock_credentials(&self.state.codex_home).await?;
+        let _lock = storage::lock_credentials(&self.state.auth_home).await?;
         self.load_token_async()
             .await?
             .and_then(|token| token.authorization_id)
@@ -238,7 +236,7 @@ impl OAuthSessionManager {
     /// Match the credential ID and store used to share sessions, regardless of callback port.
     pub fn shares_credentials_with(&self, config: &OAuthSessionConfig) -> bool {
         self.config().credentials_store == config.credentials_store
-            && self.credential_id() == Self::storage_id(&self.state.codex_home, config)
+            && self.credential_id() == Self::storage_id(&self.state.auth_home, config)
     }
 
     /// Returns whether the status changed and a notification was published.
@@ -476,7 +474,7 @@ impl OAuthSessionManager {
         // A failed save can be retried only while the previous grant is still stored.
         // If the first save fails, the user must sign in again.
         cached.pending = Some(token);
-        let credential_lock = Arc::new(storage::lock_credentials(&self.state.codex_home).await?);
+        let credential_lock = Arc::new(storage::lock_credentials(&self.state.auth_home).await?);
         self.set_cached_token(cached, self.load_token_async().await?);
         self.persist_pending(cached, &credential_lock).await?;
         Ok(())
@@ -552,7 +550,7 @@ impl OAuthLoginAttempt<'_> {
             session: Default::default(),
             state: Arc::new(OAuthSessionState {
                 config: manager.state.config.clone(),
-                codex_home: manager.state.codex_home.clone(),
+                auth_home: manager.state.auth_home.clone(),
                 storage: OAuthSessionStorage::InMemory(Default::default()),
                 http_client: manager.state.http_client.clone(),
                 http_client_factory: manager.state.http_client_factory.clone(),
@@ -573,7 +571,7 @@ impl OAuthLoginAttempt<'_> {
             .ok_or_else(|| io::Error::other("No replacement OAuth grant"))?;
 
         let mut cached = manager.lock_cached_token().await?;
-        let lock = Arc::new(storage::lock_credentials(&manager.state.codex_home).await?);
+        let lock = Arc::new(storage::lock_credentials(&manager.state.auth_home).await?);
         let current = manager.load_token_async().await?;
         // Refresh can rotate the old token during validation. Respect a concurrent logout.
         if previous != current

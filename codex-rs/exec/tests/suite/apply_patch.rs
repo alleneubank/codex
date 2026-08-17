@@ -395,7 +395,7 @@ async fn shutdown_flushes_completed_turn_and_file_diff() -> anyhow::Result<()> {
             .success()
     );
     save_auth(
-        test.home_path(),
+        &codex_login::AuthHome::from_directory(test.home_path().to_path_buf()),
         &AuthDotJson {
             auth_mode: Some(AuthMode::Chatgpt),
             openai_api_key: None,
