@@ -33,8 +33,6 @@ use codex_utils_cli::CliConfigOverrides;
 use std::fs::OpenOptions;
 use std::io::IsTerminal;
 use std::io::Read;
-use std::path::Path;
-use std::path::PathBuf;
 use tracing_appender::non_blocking;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
@@ -128,13 +126,13 @@ fn print_login_server_start(actual_port: u16, auth_url: &str) {
 }
 
 async fn clear_existing_auth_before_login(
-    codex_home: &Path,
+    auth_home: &codex_login::AuthHome,
     auth_credentials_store_mode: AuthCredentialsStoreMode,
     auth_keyring_backend_kind: AuthKeyringBackendKind,
     auth_route_config: &AuthRouteConfig,
 ) {
     if let Err(err) = logout_with_revoke(
-        codex_home,
+        auth_home,
         auth_credentials_store_mode,
         auth_keyring_backend_kind,
         auth_route_config,
@@ -146,14 +144,14 @@ async fn clear_existing_auth_before_login(
 }
 
 pub async fn login_with_chatgpt(
-    codex_home: PathBuf,
+    auth_home: codex_login::AuthHome,
     forced_chatgpt_workspace_id: Option<Vec<String>>,
     cli_auth_credentials_store_mode: AuthCredentialsStoreMode,
     auth_keyring_backend_kind: AuthKeyringBackendKind,
     auth_route_config: AuthRouteConfig,
 ) -> std::io::Result<()> {
     clear_existing_auth_before_login(
-        &codex_home,
+        &auth_home,
         cli_auth_credentials_store_mode,
         auth_keyring_backend_kind,
         &auth_route_config,
@@ -161,7 +159,7 @@ pub async fn login_with_chatgpt(
     .await;
 
     let opts = ServerOptions::new(
-        codex_home,
+        auth_home,
         CLIENT_ID.to_string(),
         forced_chatgpt_workspace_id,
         cli_auth_credentials_store_mode,
@@ -309,7 +307,7 @@ pub async fn run_login_with_browser(cli_config_overrides: CliConfigOverrides) ->
 
         let effective_chatgpt_workspaces = config.auth_config().effective_chatgpt_workspaces();
         login_with_chatgpt(
-            config.codex_home.to_path_buf(),
+            config.auth_home.clone(),
             effective_chatgpt_workspaces,
             config.cli_auth_credentials_store_mode,
             config.auth_keyring_backend_kind(),
@@ -342,7 +340,7 @@ pub async fn run_login_with_api_key(
     }
 
     match login_with_api_key(
-        &config.codex_home,
+        &config.auth_home,
         &api_key,
         config.cli_auth_credentials_store_mode,
         config.auth_keyring_backend_kind(),
@@ -377,7 +375,7 @@ pub async fn run_login_with_access_token(
     let auth_route_config = config.auth_route_config();
     let effective_chatgpt_workspaces = config.auth_config().effective_chatgpt_workspaces();
     match login_with_access_token(
-        &config.codex_home,
+        &config.auth_home,
         &access_token,
         config.cli_auth_credentials_store_mode,
         effective_chatgpt_workspaces.as_deref(),
@@ -456,7 +454,7 @@ pub async fn run_login_with_device_code(
         }
         let auth_route_config = config.auth_route_config();
         clear_existing_auth_before_login(
-            &config.codex_home,
+            &config.auth_home,
             config.cli_auth_credentials_store_mode,
             config.auth_keyring_backend_kind(),
             &auth_route_config,
@@ -464,7 +462,7 @@ pub async fn run_login_with_device_code(
         .await;
         let effective_chatgpt_workspaces = config.auth_config().effective_chatgpt_workspaces();
         let mut opts = ServerOptions::new(
-            config.codex_home.to_path_buf(),
+            config.auth_home.clone(),
             client_id.unwrap_or(CLIENT_ID.to_string()),
             effective_chatgpt_workspaces,
             config.cli_auth_credentials_store_mode,
@@ -508,7 +506,7 @@ pub async fn run_login_with_device_code_fallback_to_browser(
     }
     let auth_route_config = config.auth_route_config();
     clear_existing_auth_before_login(
-        &config.codex_home,
+        &config.auth_home,
         config.cli_auth_credentials_store_mode,
         config.auth_keyring_backend_kind(),
         &auth_route_config,
@@ -517,7 +515,7 @@ pub async fn run_login_with_device_code_fallback_to_browser(
 
     let effective_chatgpt_workspaces = config.auth_config().effective_chatgpt_workspaces();
     let mut opts = ServerOptions::new(
-        config.codex_home.to_path_buf(),
+        config.auth_home.clone(),
         client_id.unwrap_or(CLIENT_ID.to_string()),
         effective_chatgpt_workspaces,
         config.cli_auth_credentials_store_mode,
@@ -734,7 +732,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
     }
 
     let logged_out = match logout_with_revoke(
-        &config.codex_home,
+        &config.auth_home,
         config.cli_auth_credentials_store_mode,
         config.auth_keyring_backend_kind(),
         &auth_route_config,
@@ -958,7 +956,7 @@ base_url = "https://{address}"
     async fn clears_existing_auth_before_login() {
         let codex_home = tempdir().expect("create temporary Codex home");
         login_with_api_key(
-            codex_home.path(),
+            &codex_login::AuthHome::from_directory((codex_home.path()).to_path_buf()),
             "sk-existing",
             AuthCredentialsStoreMode::File,
             AuthKeyringBackendKind::default(),
@@ -966,7 +964,7 @@ base_url = "https://{address}"
         .expect("save existing auth");
 
         clear_existing_auth_before_login(
-            codex_home.path(),
+            &codex_login::AuthHome::from_directory((codex_home.path()).to_path_buf()),
             AuthCredentialsStoreMode::File,
             AuthKeyringBackendKind::default(),
             &codex_login::test_support::transport_default_auth_route_config(),
@@ -974,7 +972,7 @@ base_url = "https://{address}"
         .await;
 
         let auth = load_auth_dot_json(
-            codex_home.path(),
+            &codex_login::AuthHome::from_directory((codex_home.path()).to_path_buf()),
             AuthCredentialsStoreMode::File,
             AuthKeyringBackendKind::default(),
         )

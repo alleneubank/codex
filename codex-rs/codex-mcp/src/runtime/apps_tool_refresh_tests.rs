@@ -12,8 +12,10 @@ async fn stale_apps_refresh_does_not_publish() -> anyhow::Result<()> {
         "account",
         /*chatgpt_plan_type*/ None,
     )?;
-    let auth_manager =
-        AuthManager::from_auth_for_testing_with_home(auth.clone(), home.path().to_path_buf());
+    let auth_manager = AuthManager::from_auth_for_testing_with_home(
+        auth.clone(),
+        codex_login::AuthHome::from_directory(home.path().to_path_buf()),
+    );
     let cache = crate::connection_manager::tests::shared_apps_context(
         &ConnectorRuntimeManager::default(),
         home.path().to_path_buf(),
