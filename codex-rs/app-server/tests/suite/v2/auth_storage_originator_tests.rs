@@ -128,7 +128,7 @@ async fn concurrent_connections_export_their_own_storage_originator() -> Result<
     // An account switch revokes in-flight network requests, including delta exports.
     // Keep the account fixed while measuring writes from the three different clients.
     login_with_api_key(
-        codex_home.path(),
+        &codex_login::AuthHome::from_directory(codex_home.path().to_path_buf()),
         "sk-test-key",
         AuthCredentialsStoreMode::File,
         AuthKeyringBackendKind::default(),

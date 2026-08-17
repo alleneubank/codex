@@ -79,7 +79,7 @@ async fn deferred_connection_keeps_runtime_source_and_captured_account_policy() 
             .with_network_policy(policy.clone());
         let credentials = Arc::new(
             AuthManager::new(
-                home.path().to_path_buf(),
+                codex_login::AuthHome::from_directory(home.path().to_path_buf()),
                 /*enable_codex_api_key_env*/ false,
                 AuthCredentialsStoreMode::Ephemeral,
                 /*forced_chatgpt_workspace_id*/ None,

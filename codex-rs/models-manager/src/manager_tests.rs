@@ -788,7 +788,7 @@ c2ln",
     .expect("auth.json should be written");
 
     CodexAuth::from_auth_storage(
-        codex_home,
+        &codex_login::AuthHome::from_directory(codex_home.to_path_buf()),
         AuthCredentialsStoreMode::File,
         /*chatgpt_base_url*/ None,
         AuthKeyringBackendKind::default(),

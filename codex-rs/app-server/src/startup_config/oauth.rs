@@ -55,7 +55,7 @@ async fn discover_session(
     let auth = bootstrap.auth_config();
     let (resolved, session) = codex_cloud_config::config_server_auth_manager(
         server,
-        auth.codex_home,
+        auth.auth_home,
         &auth.auth_route_config,
         previous.as_ref(),
     )

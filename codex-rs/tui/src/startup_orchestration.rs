@@ -524,6 +524,15 @@ pub(super) async fn run_main_inner(
     } else {
         None
     };
+    if let Some(provider_id) = model_provider_override.as_ref() {
+        // The embedded app server reloads configuration from CLI layers for account/read. Keep
+        // the resolved OSS provider in that layer so a fresh local-only home does not fall back to
+        // OpenAI auth during onboarding.
+        cli_kv_overrides.push((
+            "model_provider".to_string(),
+            toml::Value::String(provider_id.clone()),
+        ));
+    }
 
     // A custom OSS provider can come from the CLI or the merged config. Its auth
     // settings are launch-specific, so keep it on the embedded startup path.

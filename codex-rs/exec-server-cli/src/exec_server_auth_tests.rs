@@ -60,7 +60,7 @@ fn write_chatgpt_auth_with_claims(
 async fn stored_chatgpt_provider(codex_home: &Path) -> SharedAuthProvider {
     let auth_manager = Arc::new(
         AuthManager::new(
-            codex_home.to_path_buf(),
+            codex_login::AuthHome::from_directory(codex_home.to_path_buf()),
             /*enable_codex_api_key_env*/ false,
             AuthCredentialsStoreMode::File,
             /*forced_chatgpt_workspace_id*/ None,
@@ -212,7 +212,7 @@ async fn chatgpt_executor_rejects_same_owner_agent_identity() {
     // Ensure the fixture is a valid, loadable credential for the same owner.
     assert!(matches!(
         CodexAuth::from_auth_storage(
-            home.path(),
+            &codex_login::AuthHome::from_directory(home.path().to_path_buf()),
             AuthCredentialsStoreMode::File,
             /*chatgpt_base_url*/ None,
             AuthKeyringBackendKind::default(),
