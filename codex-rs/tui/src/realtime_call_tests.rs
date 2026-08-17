@@ -240,7 +240,7 @@ async fn local_calls_require_chatgpt_even_with_provider_credentials() -> Result<
             .set_enabled(Feature::RuntimeAgentInstances, /*enabled*/ false)?;
         let client = Client::default();
         login_with_api_key(
-            config.codex_home.as_path(),
+            &config.auth_config().auth_home,
             KEY_A,
             config.cli_auth_credentials_store_mode,
             config.auth_keyring_backend_kind(),

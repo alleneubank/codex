@@ -120,7 +120,7 @@ async fn decisions_key_lookup_honors_override_or_reloaded_login() {
     let home = tempfile::tempdir().unwrap();
     let manager = codex_login::AuthManager::from_auth_for_testing_with_home(
         codex_login::CodexAuth::from_api_key("old-account-key"),
-        home.path().to_path_buf(),
+        codex_login::AuthHome::from_directory(home.path().to_path_buf()),
     );
     let mut config = core_test_support::load_default_config_for_test(&home).await;
     config.features.enable(RuntimeAgentInstances).unwrap();
@@ -135,7 +135,7 @@ async fn decisions_key_lookup_honors_override_or_reloaded_login() {
     context.runtime_auth = None;
     let live = select_api_key("openai", /*base_url*/ None, Some(&context), &harness);
     codex_login::login_with_api_key(
-        home.path(),
+        &codex_login::AuthHome::from_directory((home.path()).to_path_buf()),
         "synthetic-key",
         codex_login::AuthCredentialsStoreMode::File,
         codex_login::AuthKeyringBackendKind::default(),
@@ -329,7 +329,10 @@ async fn decisions_admits_newest_request_by_cancelling_oldest() {
     core_test_support::skip_if_no_network!();
     let home = tempfile::tempdir().unwrap();
     let initial = CodexAuth::from_api_key("old-key");
-    let manager = AuthManager::from_auth_for_testing_with_home(initial, home.path().into());
+    let manager = AuthManager::from_auth_for_testing_with_home(
+        initial,
+        codex_login::AuthHome::from_directory(home.path().to_path_buf()),
+    );
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(header("authorization", "Bearer replacement-key"))
@@ -367,7 +370,8 @@ async fn decisions_admits_newest_request_by_cancelling_oldest() {
     let stale = sampler.start_conversation_comparison(&input);
     let store = codex_login::AuthCredentialsStoreMode::File;
     let keyring = codex_login::AuthKeyringBackendKind::default();
-    let login = |key| codex_login::login_with_api_key(home.path(), key, store, keyring).unwrap();
+    let auth_home = codex_login::AuthHome::from_directory(home.path().to_path_buf());
+    let login = |key| codex_login::login_with_api_key(&auth_home, key, store, keyring).unwrap();
     login("replacement-key");
     manager.reload().await;
     let mut remaining = (2..MAX_CONCURRENT_REQUESTS)
@@ -653,6 +657,7 @@ async fn decisions_preserves_platform_wif_credentials() -> anyhow::Result<()> {
         let credentials = AuthManager::shared_from_auth_config(
             AuthConfig {
                 codex_home: home.path().to_path_buf(),
+                auth_home: codex_login::AuthHome::from_directory(home.path().to_path_buf()),
                 auth_credentials_store_mode: AuthCredentialsStoreMode::File,
                 keyring_backend_kind: Default::default(),
                 forced_login_method: None,

@@ -53,8 +53,9 @@ async fn actor_requests_share_runtime_and_pairing_keeps_its_server_token() -> an
     if let Ok(server) = std::env::var(PROBE_SERVER) {
         set_default_client_residency_requirement(Some(ResidencyRequirement::Us));
         let home = tempfile::tempdir()?;
+        let auth_home = codex_login::AuthHome::from_directory(home.path().to_path_buf());
         codex_login::auth::login_with_chatgpt_auth_tokens(
-            home.path(),
+            &auth_home,
             &token,
             "account_id",
             /*chatgpt_plan_type*/ None,
@@ -63,7 +64,7 @@ async fn actor_requests_share_runtime_and_pairing_keeps_its_server_token() -> an
         let policy = controller.policy();
         let credentials = Arc::new(
             AuthManager::new(
-                home.path().to_path_buf(),
+                auth_home,
                 /*enable_codex_api_key_env*/ false,
                 AuthCredentialsStoreMode::Ephemeral,
                 /*forced_chatgpt_workspace_id*/ None,
