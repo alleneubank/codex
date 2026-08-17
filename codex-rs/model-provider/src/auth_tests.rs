@@ -96,7 +96,7 @@ async fn chatgpt_auth_manager(
     let codex_home = test_codex_home();
     write_chatgpt_auth_json(&codex_home);
     let auth_manager = AuthManager::shared(
-        codex_home.clone(),
+        codex_login::AuthHome::from_directory(codex_home.clone()),
         /*enable_codex_api_key_env*/ false,
         AuthCredentialsStoreMode::File,
         /*forced_chatgpt_workspace_id*/ None,
@@ -315,7 +315,7 @@ fn openai_provider_rejects_bedrock_api_key_auth() {
 async fn auth_manager_provider_follows_refreshes_but_not_account_switches() {
     let codex_home = test_codex_home();
     login_with_chatgpt_auth_tokens(
-        &codex_home,
+        &codex_login::AuthHome::from_directory((&codex_home).to_path_buf()),
         "header.e30.first",
         "test-account",
         /*chatgpt_plan_type*/ None,
@@ -323,7 +323,7 @@ async fn auth_manager_provider_follows_refreshes_but_not_account_switches() {
     .expect("save initial auth");
     let auth_manager = Arc::new(
         AuthManager::new(
-            codex_home.clone(),
+            codex_login::AuthHome::from_directory(codex_home.clone()),
             /*enable_codex_api_key_env*/ false,
             AuthCredentialsStoreMode::Ephemeral,
             /*forced_chatgpt_workspace_id*/ None,
@@ -348,7 +348,7 @@ async fn auth_manager_provider_follows_refreshes_but_not_account_switches() {
     );
 
     login_with_chatgpt_auth_tokens(
-        &codex_home,
+        &codex_login::AuthHome::from_directory((&codex_home).to_path_buf()),
         "header.e30.reloaded",
         "test-account",
         /*chatgpt_plan_type*/ None,
@@ -381,7 +381,7 @@ async fn auth_manager_provider_follows_refreshes_but_not_account_switches() {
     );
 
     login_with_chatgpt_auth_tokens(
-        &codex_home,
+        &codex_login::AuthHome::from_directory((&codex_home).to_path_buf()),
         "header.e30.other-account",
         "other-account",
         /*chatgpt_plan_type*/ None,
@@ -403,8 +403,9 @@ async fn auth_manager_provider_follows_refreshes_but_not_account_switches() {
 #[tokio::test]
 async fn auth_manager_api_provider_stays_bound_to_its_initial_owner() {
     let codex_home = tempfile::tempdir().unwrap();
+    let auth_home = codex_login::AuthHome::from_directory(codex_home.path().to_path_buf());
     login_with_api_key(
-        codex_home.path(),
+        &auth_home,
         "initial-token",
         AuthCredentialsStoreMode::Ephemeral,
         AuthKeyringBackendKind::default(),
@@ -412,7 +413,7 @@ async fn auth_manager_api_provider_stays_bound_to_its_initial_owner() {
     .unwrap();
     let manager = Arc::new(
         AuthManager::new(
-            codex_home.path().to_path_buf(),
+            auth_home.clone(),
             /*enable_codex_api_key_env*/ false,
             AuthCredentialsStoreMode::Ephemeral,
             /*forced_chatgpt_workspace_id*/ None,
@@ -437,7 +438,7 @@ async fn auth_manager_api_provider_stays_bound_to_its_initial_owner() {
     // A new login retires the original owner, even if its token is selected again.
     for token in ["another-token", "initial-token"] {
         login_with_api_key(
-            codex_home.path(),
+            &auth_home,
             token,
             AuthCredentialsStoreMode::Ephemeral,
             AuthKeyringBackendKind::default(),

@@ -96,6 +96,7 @@ async fn usage_rejects_a_login_revoked_during_gateway_refresh() {
         "primary-key",
         codex_login::AuthRuntimeConfig {
             codex_home: home.path().to_path_buf(),
+            auth_home: codex_login::AuthHome::from_directory(home.path().to_path_buf()),
             auth_route_config: codex_login::AuthRouteConfig::from_http_client_factory(
                 factory.clone(),
             ),
@@ -158,8 +159,10 @@ async fn gateway_keeps_primary_and_gateway_auth_without_registration(mode: Runti
         } else {
             format!("Bearer {access_token}")
         };
-        let credentials =
-            AuthManager::from_auth_for_testing_with_home(primary, home.path().to_path_buf());
+        let credentials = AuthManager::from_auth_for_testing_with_home(
+            primary,
+            codex_login::AuthHome::from_directory(home.path().to_path_buf()),
+        );
         let info = gateway_info(
             "https://gateway.internal.api.openai.org/v1",
             "https://gateway.internal.api.openai.org/v1/models?format=codex",
@@ -263,7 +266,7 @@ async fn gateway_runtime_eligibility_is_destination_specific_and_fail_closed() {
     let home = tempfile::tempdir().unwrap();
     let credentials = AuthManager::from_auth_for_testing_with_home(
         CodexAuth::from_api_key("test-api-key"),
-        home.path().to_path_buf(),
+        codex_login::AuthHome::from_directory(home.path().to_path_buf()),
     );
     let runtime = runtime(&server, &credentials);
     let gateway = "https://gateway.internal.api.openai.org/v1";

@@ -148,15 +148,16 @@ async fn legacy_login_requires_sign_in_for_runtime_auth() {
         "last_refresh": "2099-01-01T00:00:00Z",
     }))
     .unwrap();
+    let auth_home = codex_login::AuthHome::from_directory(home.path().to_path_buf());
     codex_login::save_auth(
-        home.path(),
+        &auth_home,
         &stored,
         AuthCredentialsStoreMode::File,
         AuthKeyringBackendKind::Direct,
     )
     .unwrap();
     let credentials = AuthManager::shared(
-        home.path().to_path_buf(),
+        auth_home.clone(),
         /*enable_codex_api_key_env*/ false,
         AuthCredentialsStoreMode::File,
         /*forced_chatgpt_workspace_id*/ None,
@@ -192,7 +193,7 @@ async fn legacy_login_requires_sign_in_for_runtime_auth() {
     ));
 
     codex_login::login_with_api_key(
-        home.path(),
+        &auth_home,
         "replacement-key",
         AuthCredentialsStoreMode::File,
         AuthKeyringBackendKind::Direct,
@@ -361,7 +362,7 @@ async fn policy_recovery_preserves_pending_registration() {
     let home = tempfile::tempdir().unwrap();
     let credentials = Arc::new(
         AuthManager::new(
-            home.path().to_path_buf(),
+            codex_login::AuthHome::from_directory(home.path().to_path_buf()),
             /*enable_codex_api_key_env*/ false,
             AuthCredentialsStoreMode::Ephemeral,
             /*forced_chatgpt_workspace_id*/ None,
@@ -979,9 +980,10 @@ async fn explicit_key_stays_independent_when_matching_saved_login_changes() {
         .mount(&server)
         .await;
     let home = tempfile::tempdir().unwrap();
+    let auth_home = codex_login::AuthHome::from_directory(home.path().to_path_buf());
     let credentials = AuthManager::from_auth_for_testing_with_home(
         CodexAuth::from_api_key("shared-key"),
-        home.path().to_path_buf(),
+        auth_home.clone(),
     );
     let manager = Arc::new(RuntimeAuthManager::new(
         credentials.clone(),
@@ -998,7 +1000,7 @@ async fn explicit_key_stays_independent_when_matching_saved_login_changes() {
     let explicit = manager.bind_api_key("shared-key", &credentials.runtime_config());
     let initial = explicit.auth().await.unwrap();
     codex_login::login_with_api_key(
-        home.path(),
+        &auth_home,
         "replacement",
         AuthCredentialsStoreMode::File,
         AuthKeyringBackendKind::Direct,
