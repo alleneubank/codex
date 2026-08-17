@@ -473,7 +473,7 @@ async fn copied_program_rechecks_the_spawning_turn_owner() {
         .expect("unshared manager")
         .auth_manager = codex_login::AuthManager::from_auth_for_testing_with_home(
         CodexAuth::create_dummy_chatgpt_auth_for_testing(),
-        home.path().to_owned(),
+        config.auth_config().auth_home,
     );
     let root = manager
         .start_thread(StartThreadOptions::new(config.clone()))
@@ -504,7 +504,7 @@ async fn copied_program_rechecks_the_spawning_turn_owner() {
     let auth = manager.auth_manager();
     let previous = auth.auth_owner();
     codex_login::auth::login_with_chatgpt_auth_tokens(
-        home.path(),
+        &auth.runtime_config().auth_home,
         "header.e30.changed",
         "other-account",
         /*chatgpt_plan_type*/ None,
@@ -570,7 +570,7 @@ async fn goal_daybreak_retains_saved_choice_without_leaking_to_foreground() {
         .expect("unshared manager")
         .auth_manager = codex_login::AuthManager::from_auth_for_testing_with_home(
         CodexAuth::create_dummy_chatgpt_auth_for_testing(),
-        home.path().to_owned(),
+        config.auth_config().auth_home,
     );
     let root = manager
         .start_thread(StartThreadOptions::new(config))
@@ -634,7 +634,7 @@ async fn goal_daybreak_retains_saved_choice_without_leaking_to_foreground() {
 
     let auth = manager.auth_manager();
     codex_login::auth::login_with_chatgpt_auth_tokens(
-        home.path(),
+        &auth.runtime_config().auth_home,
         "header.e30.changed",
         "other-account",
         /*chatgpt_plan_type*/ None,
