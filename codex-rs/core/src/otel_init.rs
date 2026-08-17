@@ -88,6 +88,7 @@ fn resolve_gateway(config: &Config) -> io::Result<Option<GatewayExporter<'_>>> {
         oauth,
         &AuthRuntimeConfig {
             codex_home: config.codex_home.to_path_buf(),
+            auth_home: config.auth_home.clone(),
             auth_route_config: config.auth_route_config(),
         },
     )?;

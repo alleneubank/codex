@@ -28,7 +28,7 @@ pub(in crate::cloud_backend) async fn saved_preview_catalog(
         "last_refresh": "2026-01-01T00:00:00Z"
     }))?;
     codex_login::save_auth(
-        home,
+        &storage.auth_home,
         &auth,
         storage.auth_credentials_store_mode,
         storage.keyring_backend_kind,

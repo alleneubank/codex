@@ -41,6 +41,7 @@ impl AccountRequestProcessor {
         let messages = read(
             server,
             &config.codex_home,
+            config.auth_config().auth_home,
             &config.auth_route_config(),
             loader.config_server_resolution(),
         )
@@ -100,13 +101,14 @@ struct Dismissal {
 async fn read(
     config: &ConfigServer,
     codex_home: &Path,
+    auth_home: codex_login::AuthHome,
     routes: &AuthRouteConfig,
     previous: Option<&ConfigServerResolution>,
 ) -> io::Result<OrganizationMessages> {
     tokio::time::timeout(LOAD_TIMEOUT, async {
         let (resolution, auth) = codex_cloud_config::config_server_auth_manager(
             config,
-            codex_home.to_path_buf(),
+            auth_home,
             routes,
             previous,
         )

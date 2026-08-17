@@ -507,7 +507,10 @@ async fn queued_choices_without_a_user_id_follow_the_live_owner(
         /*chatgpt_plan_type*/ None,
     )?;
     Arc::get_mut(&mut manager.state).unwrap().auth_manager =
-        codex_login::AuthManager::from_auth_for_testing_with_home(auth, home.path().to_owned());
+        codex_login::AuthManager::from_auth_for_testing_with_home(
+            auth,
+            codex_login::AuthHome::from_directory(home.path().to_owned()),
+        );
     let root = manager
         .start_thread(StartThreadOptions::new(config.clone()))
         .await?;
@@ -552,7 +555,7 @@ async fn queued_choices_without_a_user_id_follow_the_live_owner(
             .await;
         // A replacement token for the same workspace is insufficient to identify the user.
         codex_login::auth::login_with_chatgpt_auth_tokens(
-            home.path(),
+            &codex_login::AuthHome::from_directory(home.path().to_owned()),
             "header.e30.replacement",
             "workspace",
             /*chatgpt_plan_type*/ None,
@@ -580,7 +583,7 @@ async fn copied_program_rechecks_the_spawning_turn_owner(program: Option<CyberAc
         .expect("unshared manager")
         .auth_manager = codex_login::AuthManager::from_auth_for_testing_with_home(
         CodexAuth::create_dummy_chatgpt_auth_for_testing(),
-        home.path().to_owned(),
+        config.auth_config().auth_home,
     );
     let root = manager
         .start_thread(StartThreadOptions::new(config.clone()))
@@ -611,7 +614,7 @@ async fn copied_program_rechecks_the_spawning_turn_owner(program: Option<CyberAc
     let auth = manager.auth_manager();
     let previous = auth.auth_owner();
     codex_login::auth::login_with_chatgpt_auth_tokens(
-        home.path(),
+        &auth.runtime_config().auth_home,
         "header.e30.changed",
         "other-account",
         /*chatgpt_plan_type*/ None,
@@ -709,7 +712,7 @@ async fn goal_daybreak_follows_saved_choice_without_leaking_to_foreground() {
         .expect("unshared manager")
         .auth_manager = codex_login::AuthManager::from_auth_for_testing_with_home(
         CodexAuth::create_dummy_chatgpt_auth_for_testing(),
-        home.path().to_owned(),
+        config.auth_config().auth_home,
     );
     let root = manager
         .start_thread(StartThreadOptions::new(config.clone()))
@@ -785,7 +788,7 @@ async fn goal_daybreak_follows_saved_choice_without_leaking_to_foreground() {
 
     let auth = manager.auth_manager();
     codex_login::auth::login_with_chatgpt_auth_tokens(
-        home.path(),
+        &codex_login::AuthHome::from_directory(home.path().to_owned()),
         "header.e30.changed",
         "other-account",
         /*chatgpt_plan_type*/ None,
