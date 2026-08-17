@@ -51,8 +51,9 @@ async fn catalog_accepts_refreshed_oauth_only_for_the_original_user_and_workspac
         });
         let store = storage.auth_credentials_store_mode;
         let keyring = storage.keyring_backend_kind;
+        let auth_home = storage.auth_home.clone();
         let save = |value| -> io::Result<()> {
-            codex_login::save_auth(home.path(), &serde_json::from_value(value)?, store, keyring)
+            codex_login::save_auth(&auth_home, &serde_json::from_value(value)?, store, keyring)
         };
         save(original.clone())?;
         let auth = storage

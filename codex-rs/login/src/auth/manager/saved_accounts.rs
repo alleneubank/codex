@@ -243,7 +243,7 @@ impl AuthManager {
 
     async fn auth_for_saved_credential(&self, credential: AuthDotJson) -> io::Result<CodexAuth> {
         CodexAuth::from_auth_dot_json(
-            &self.codex_home,
+            &self.auth_home,
             credential,
             self.auth_credentials_store_mode,
             self.chatgpt_base_url.as_deref(),

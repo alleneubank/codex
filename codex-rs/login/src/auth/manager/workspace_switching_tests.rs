@@ -51,13 +51,13 @@ async fn session(server: &MockServer) -> anyhow::Result<(TempDir, AuthManager, A
         bedrock_access_keys: None,
     };
     create_auth_storage(
-        home.path().to_path_buf(),
+        AuthHome::from_directory(home.path().to_path_buf()),
         AuthCredentialsStoreMode::File,
         AuthKeyringBackendKind::default(),
     )
     .save(&snapshot)?;
     let manager = AuthManager::new(
-        home.path().to_path_buf(),
+        AuthHome::from_directory(home.path().to_path_buf()),
         /*enable_codex_api_key_env*/ false,
         AuthCredentialsStoreMode::File,
         /*forced_chatgpt_workspace_id*/ None,
@@ -92,6 +92,7 @@ async fn workspace_switch_preserves_login_and_survives_reload() -> anyhow::Resul
     manager.switch_workspace("login-1", "business").await?;
     enforce_login_restrictions(&AuthConfig {
         codex_home: home.path().to_path_buf(),
+        auth_home: AuthHome::from_directory(home.path().to_path_buf()),
         auth_credentials_store_mode: AuthCredentialsStoreMode::File,
         keyring_backend_kind: AuthKeyringBackendKind::default(),
         forced_login_method: None,
@@ -287,7 +288,7 @@ async fn workspace_switch_does_not_restore_a_logged_out_session() -> anyhow::Res
     assert!(manager.auth_cached().is_none());
     assert!(
         create_auth_storage(
-            home.path().to_path_buf(),
+            AuthHome::from_directory(home.path().to_path_buf()),
             AuthCredentialsStoreMode::File,
             AuthKeyringBackendKind::default()
         )
@@ -313,7 +314,7 @@ async fn workspace_switch_rejects_a_session_from_a_previous_login() -> anyhow::R
     tokens.id_token = parse_chatgpt_jwt_claims(&jwt)?;
     tokens.access_token = jwt;
     save_auth(
-        home.path(),
+        &AuthHome::from_directory(home.path().to_path_buf()),
         &snapshot,
         AuthCredentialsStoreMode::File,
         AuthKeyringBackendKind::default(),
@@ -430,11 +431,13 @@ async fn pending_add_follows_only_its_own_legacy_rotation() -> anyhow::Result<()
 #[serial(codex_auth_env)]
 async fn api_key_login_replaces_two_saved_chatgpt_accounts() -> anyhow::Result<()> {
     let backend = MockServer::start().await;
-    let (home, manager, primary) = session(&backend).await?;
+    let (home, mut manager, primary) = session(&backend).await?;
+    let operational_home = tempfile::tempdir()?;
+    manager.codex_home = operational_home.path().to_path_buf();
     add_second_login(&manager, primary)?;
 
     login_with_api_key(
-        home.path(),
+        &AuthHome::from_directory(home.path().to_path_buf()),
         "test-api-key",
         AuthCredentialsStoreMode::File,
         AuthKeyringBackendKind::default(),
@@ -457,6 +460,7 @@ async fn api_key_login_replaces_two_saved_chatgpt_accounts() -> anyhow::Result<(
     assert!(!manager.supports_saved_accounts());
     manager.refresh_token_from_authority().await?;
     assert_eq!(std::fs::read(path)?, before);
+    assert!(!operational_home.path().join("auth.json").exists());
     Ok(())
 }
 
@@ -493,7 +497,7 @@ async fn add_callback_cannot_link_after_same_users_explicit_reauthentication() -
     let (home, manager, mut credentials) = session(&server).await?;
     manager.saved_account_policy().set_enabled(/*enabled*/ true);
     let storage = create_auth_storage(
-        home.path().into(),
+        AuthHome::from_directory(home.path().to_path_buf()),
         AuthCredentialsStoreMode::File,
         AuthKeyringBackendKind::default(),
     );

@@ -756,7 +756,7 @@ async fn saved_daybreak_rejection_records_child_input(
         let auth = test.thread_manager.auth_manager();
         let previous_owner = auth.auth_owner();
         codex_login::auth::login_with_chatgpt_auth_tokens(
-            test.home.path(),
+            &auth.runtime_config().auth_home,
             "header.e30.changed",
             "other-account",
             /*chatgpt_plan_type*/ None,

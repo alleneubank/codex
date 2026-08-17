@@ -29,7 +29,7 @@ fn independent_login_survives_refresh() -> anyhow::Result<()> {
     ] {
         let home = tempfile::tempdir()?;
         let store = create_auth_storage_with_store(
-            home.path().into(),
+            crate::AuthHome::from_directory(home.path().to_path_buf()),
             mode,
             Arc::new(MockKeyringStore::default()),
             AuthKeyringBackendKind::Direct,
@@ -93,7 +93,7 @@ fn cli_refresh_preserves_saved_login_while_explicit_disable_uses_single_login() 
     let home = tempfile::tempdir()?;
     let open = || {
         super::super::create_auth_storage(
-            home.path().into(),
+            crate::AuthHome::from_directory(home.path().to_path_buf()),
             AuthCredentialsStoreMode::File,
             AuthKeyringBackendKind::Direct,
         )
@@ -142,7 +142,7 @@ fn reauth_aborts_on_keyring_read_failure_and_preserves_both_logins_on_retry() ->
         let home = tempfile::tempdir()?;
         let keyring = MockKeyringStore::default();
         let store = create_auth_storage_with_store(
-            home.path().into(),
+            crate::AuthHome::from_directory(home.path().to_path_buf()),
             mode,
             Arc::new(keyring.clone()),
             AuthKeyringBackendKind::Direct,
@@ -151,7 +151,9 @@ fn reauth_aborts_on_keyring_read_failure_and_preserves_both_logins_on_retry() ->
         let first = credential("ada", "team-a")?;
         let other = credential("kai", "team-b")?;
         store.save(&first)?;
-        let key = super::super::compute_store_key(home.path())?;
+        let key = super::super::compute_store_key(&crate::AuthHome::from_directory(
+            home.path().to_path_buf(),
+        ))?;
         keyring.set_error(&key, keyring::Error::Invalid("error".into(), "load".into()));
         assert!(store.safe_to_auto_logout()?);
         store.edit_sessions(&mut |doc| doc.as_mut().unwrap().add(other.clone(), vec![]))?;
@@ -182,7 +184,7 @@ fn explicit_sign_in_recovers_malformed_credentials() -> anyhow::Result<()> {
     let bytes = serde_json::to_vec(&record)?;
     std::fs::write(&path, &bytes)?;
     let store = super::super::create_auth_storage(
-        home.path().into(),
+        crate::AuthHome::from_directory(home.path().to_path_buf()),
         AuthCredentialsStoreMode::File,
         AuthKeyringBackendKind::Direct,
     );
@@ -203,7 +205,7 @@ fn explicit_sign_in_recovers_malformed_credentials() -> anyhow::Result<()> {
 fn logout_collects_the_keyring_grant_even_when_file_cleanup_fails() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let store = create_auth_storage_with_store(
-        home.path().into(),
+        crate::AuthHome::from_directory(home.path().to_path_buf()),
         AuthCredentialsStoreMode::Auto,
         Arc::new(MockKeyringStore::default()),
         AuthKeyringBackendKind::Direct,
@@ -221,7 +223,7 @@ fn logout_collects_the_keyring_grant_even_when_file_cleanup_fails() -> anyhow::R
 fn logout_collects_readable_grants_with_malformed_session_metadata() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let store = super::super::create_auth_storage(
-        home.path().into(),
+        crate::AuthHome::from_directory(home.path().to_path_buf()),
         AuthCredentialsStoreMode::File,
         AuthKeyringBackendKind::Direct,
     );
