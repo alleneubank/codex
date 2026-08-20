@@ -843,12 +843,13 @@ impl Session {
             .clone()
     }
 
-    pub async fn request_mcp_server_elicitation(
+    pub(crate) async fn request_mcp_server_elicitation(
         &self,
         turn_context: &TurnContext,
         server_key: McpServerKey,
         request_id: RequestId,
         request: ElicitationRequest,
+        permission_observer: Option<crate::tools::PermissionRequestObserver>,
     ) -> Option<ElicitationResponse> {
         let _elicitation = self.services.elicitations.register();
         self.request_elicitation(
@@ -857,6 +858,7 @@ impl Session {
             request_id,
             request,
             /*expected_task*/ None,
+            permission_observer,
         )
         .await
     }
@@ -874,6 +876,7 @@ impl Session {
         request_id: RequestId,
         request: ElicitationRequest,
         expected_task: Option<&LiveTurn>,
+        permission_observer: Option<crate::tools::PermissionRequestObserver>,
     ) -> Option<ElicitationResponse> {
         let server_name = server_key.name().to_owned();
         // This callback carries a request ID, not a reliable tool invocation owner.
@@ -897,17 +900,12 @@ impl Session {
             {
                 return None;
             }
-            match active.as_mut() {
-                Some(at) => {
-                    let mut ts = at.turn_state.lock().await;
-                    ts.insert_pending_elicitation(
-                        server_name.clone(),
-                        request_id.clone(),
-                        tx_response,
-                    )
-                }
-                None => None,
-            }
+            let active = active.as_mut()?;
+            active.turn_state.lock().await.insert_pending_elicitation(
+                server_name.clone(),
+                request_id.clone(),
+                tx_response,
+            )
         };
         if prev_entry.is_some() {
             warn!(
@@ -934,6 +932,9 @@ impl Session {
             .turn_metadata_state
             .mark_user_input_requested_during_turn();
         self.send_event(turn_context, event).await;
+        if let Some(observer) = permission_observer {
+            observer.dispatch(self).await;
+        }
         if let Some(plugin_install_telemetry) = plugin_install_telemetry {
             turn_context
                 .session_telemetry

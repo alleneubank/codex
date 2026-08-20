@@ -259,6 +259,7 @@ impl RequestPluginInstallHandler {
                 McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME),
                 request_id,
                 request,
+                /*permission_observer*/ None,
             )
             .await;
         if let Some(response) = response.as_ref() {
