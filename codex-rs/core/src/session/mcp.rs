@@ -786,12 +786,13 @@ impl Session {
         clippy::await_holding_invalid_type,
         reason = "active turn checks and turn state updates must remain atomic"
     )]
-    pub async fn request_mcp_server_elicitation(
+    pub(crate) async fn request_mcp_server_elicitation(
         &self,
         turn_context: &TurnContext,
         server_key: McpServerKey,
         request_id: RequestId,
         request: ElicitationRequest,
+        permission_observer: Option<crate::tools::PermissionRequestObserver>,
     ) -> Option<ElicitationResponse> {
         let server_name = server_key.name().to_owned();
         // This callback carries a request ID, not a reliable tool invocation owner.
@@ -846,6 +847,9 @@ impl Session {
             .turn_metadata_state
             .mark_user_input_requested_during_turn();
         self.send_event(turn_context, event).await;
+        if let Some(observer) = permission_observer {
+            observer.dispatch(self).await;
+        }
         if let Some(plugin_install_telemetry) = plugin_install_telemetry {
             turn_context
                 .session_telemetry

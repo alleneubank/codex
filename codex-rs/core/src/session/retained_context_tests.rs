@@ -40,7 +40,7 @@ async fn guardian_retains_an_accepted_answer_when_the_tool_is_cancelled() -> any
         "isBlocking": true,
     }))?;
     let mut request =
-        Box::pin(session.prompt_user(&turn, "ask".into(), args, /*verify*/ true));
+        Box::pin(session.prompt_user(&turn, "ask".into(), args, /*verify*/ true, /*permission_observer*/ None));
     tokio::select! {
         _ = &mut request => panic!("tool completed before the answer"),
         event = events.recv() => assert!(matches!(event.unwrap().msg, EventMsg::RequestUserInput(_))),

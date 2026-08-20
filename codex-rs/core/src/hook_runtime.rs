@@ -330,18 +330,14 @@ fn tool_target_is_remote(
     (remote || is_patch).then_some(remote)
 }
 
-// PermissionRequest hooks share the same preview/start/completed event flow as
-// other hook types, but they return an optional decision instead of mutating
-// tool input or post-run state.
-pub(crate) async fn run_permission_request_hooks(
+async fn permission_request_hook_request(
     sess: &Arc<Session>,
     review_context: &GuardianReviewContext,
     run_id_suffix: &str,
     payload: PermissionRequestPayload,
-    target_environment: &str,
-) -> Option<PermissionRequestDecision> {
+) -> PermissionRequestRequest {
     let turn_context = review_context.turn();
-    let request = PermissionRequestRequest {
+    PermissionRequestRequest {
         session_id: sess.session_id().into(),
         turn_id: turn_context.sub_id.clone(),
         subagent: thread_spawn_subagent_hook_context(sess, turn_context),
@@ -354,24 +350,65 @@ pub(crate) async fn run_permission_request_hooks(
         matcher_aliases: payload.tool_name.matcher_aliases().to_vec(),
         run_id_suffix: run_id_suffix.to_string(),
         tool_input: payload.tool_input,
-    };
+    }
+}
+
+// Synchronous PermissionRequest hooks are policy gates. They run before either
+// reviewer and can resolve the request without involving Guardian or a person.
+pub(crate) async fn run_permission_request_policy_hooks(
+    sess: &Arc<Session>,
+    review_context: &GuardianReviewContext,
+    run_id_suffix: &str,
+    payload: PermissionRequestPayload,
+    target_environment: &str,
+) -> Option<PermissionRequestDecision> {
+    let request =
+        permission_request_hook_request(sess, review_context, run_id_suffix, payload).await;
     let hooks = with_tool_environment_hooks(
         sess,
-        turn_context,
+        review_context.turn(),
         review_context.environments(),
         &[target_environment],
         /*tool_cwd*/ None,
     );
-    let preview_runs = hooks.preview_permission_request(&request);
-    emit_hook_started_events(sess, turn_context, preview_runs).await;
-
     let PermissionRequestOutcome {
         hook_events,
         decision,
-    } = hooks.run_permission_request(request).await;
-    emit_hook_completed_events(sess, turn_context, hook_events).await;
+    } = hooks.run_permission_request_policy(request).await;
+    for completed in &hook_events {
+        record_hook_completed_event(sess, review_context.turn(), completed);
+    }
 
     decision
+}
+
+// Asynchronous PermissionRequest hooks are human-wait observers. Dispatch them
+// only once the policy gates have declined to decide and the user reviewer is
+// about to receive an approval prompt.
+pub(crate) async fn run_permission_request_observer_hooks(
+    sess: &Arc<Session>,
+    review_context: &GuardianReviewContext,
+    run_id_suffix: &str,
+    payload: PermissionRequestPayload,
+    target_environment: &str,
+) {
+    let request =
+        permission_request_hook_request(sess, review_context, run_id_suffix, payload).await;
+    let hooks = with_tool_environment_hooks(
+        sess,
+        review_context.turn(),
+        review_context.environments(),
+        &[target_environment],
+        /*tool_cwd*/ None,
+    );
+    let PermissionRequestOutcome {
+        hook_events,
+        decision,
+    } = hooks.run_permission_request_observers(request).await;
+    debug_assert!(decision.is_none());
+    for completed in &hook_events {
+        record_hook_completed_event(sess, review_context.turn(), completed);
+    }
 }
 
 /// Runs matching `PostToolUse` hooks after a tool has produced a successful output.
@@ -1074,13 +1111,21 @@ async fn report_hook_completions(
     completed_events: Vec<HookCompletedEvent>,
 ) {
     for completed in completed_events {
-        emit_hook_completed_metrics(turn_context, &completed);
-        track_hook_completed_analytics(sess, turn_context, &completed);
+        record_hook_completed_event(sess, turn_context, &completed);
         if should_emit_hook_notification(&completed.run) {
             sess.send_event(turn_context, EventMsg::HookCompleted(completed))
                 .await;
         }
     }
+}
+
+fn record_hook_completed_event(
+    sess: &Arc<Session>,
+    turn_context: &Arc<TurnContext>,
+    completed: &HookCompletedEvent,
+) {
+    emit_hook_completed_metrics(turn_context, completed);
+    track_hook_completed_analytics(sess, turn_context, completed);
 }
 
 fn emit_hook_completed_metrics(turn_context: &TurnContext, completed: &HookCompletedEvent) {
