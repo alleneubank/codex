@@ -270,6 +270,7 @@ pub(crate) struct ThreadInputState {
     pub(super) task_running: bool,
     pub(super) agent_turn_running: bool,
     pub(super) input_turn_id: Option<String>,
+    pub(super) active_turn_permissions: Option<super::custom_status_line::ActiveTurnPermissions>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

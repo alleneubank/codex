@@ -21,6 +21,7 @@ use crate::session::turn_context::TurnContext;
 use crate::tools::ApprovalContext;
 use crate::tools::ApprovalResolution;
 use crate::tools::ApprovalResolutionSource;
+use crate::tools::PermissionRequestObserver;
 use crate::tools::context::ToolCallOrigin;
 use crate::tools::hook_names::HookToolName;
 use crate::tools::lifecycle::process_mcp_tool_result;
@@ -1077,6 +1078,7 @@ async fn maybe_request_codex_apps_auth_elicitation(
             McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME),
             request_id,
             request,
+            /*permission_observer*/ None,
         )
         .await;
     if !response.is_some_and(|response| response.action == ElicitationAction::Accept) {
@@ -2008,8 +2010,15 @@ async fn maybe_request_mcp_tool_approval(
             restored = true;
             return ApprovalResolution::user(ReviewDecision::Approved);
         }
-        request_mcp_tool_user_approval(sess, &step_context.turn, call_id, &action, grant.is_some())
-            .await
+        request_mcp_tool_user_approval(
+            sess,
+            &step_context.turn,
+            call_id,
+            &action,
+            grant.is_some(),
+            Some(PermissionRequestObserver::new(&action, &approval_context)),
+        )
+        .await
     };
     let approval = sess
         .request_approval_with_user_prompt(&action, &approval_context, user_prompt)
@@ -2036,6 +2045,7 @@ pub(crate) async fn request_mcp_tool_user_approval(
     call_id: &str,
     action: &ApprovalAction,
     allow_conversation_grant: bool,
+    permission_observer: Option<PermissionRequestObserver>,
 ) -> ApprovalResolution {
     let ApprovalAction::McpToolCall {
         id,
@@ -2153,7 +2163,13 @@ pub(crate) async fn request_mcp_tool_user_approval(
             });
         drop(approval_context);
         let response = sess
-            .request_mcp_server_elicitation(turn_context, server_key.clone(), request_id, request)
+            .request_mcp_server_elicitation(
+                turn_context,
+                server_key.clone(),
+                request_id,
+                request,
+                permission_observer,
+            )
             .await;
         // Missing replies are interruptions. A received Cancel needs provenance
         // from its source; RPC success alone does not establish a user action.
@@ -2189,7 +2205,7 @@ pub(crate) async fn request_mcp_tool_user_approval(
             auto_resolution_ms: None,
         };
         let response = sess
-            .request_user_input(turn_context, call_id.to_string(), args)
+            .prompt_user(turn_context, call_id.to_string(), args, /*verify*/ false, permission_observer)
             .await;
         let cancellation_reason = response
             .as_ref()
