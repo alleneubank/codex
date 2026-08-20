@@ -127,6 +127,15 @@ impl ChatWidget {
                     .push_front(UserMessageHistoryRecord::UserMessageText);
                 input.recovered_queue |= !input.reconnect_pending;
             }
+            let active_turn_permissions = if running {
+                input
+                    .active_turn_permissions
+                    .take()
+                    .filter(|permissions| permissions.turn_id.as_deref() == self.last_turn_id())
+                    .or_else(|| self.custom_status_line_active_turn_permissions())
+            } else {
+                None
+            };
             self.update_input_collaboration_mode(&mut input, /*has_resumed_mode*/ false);
             self.restore_thread_input_state(
                 Some(input),
@@ -134,6 +143,7 @@ impl ChatWidget {
                     preserve_in_flight_turn: false,
                 },
             );
+            self.restore_custom_status_line_active_turn_permissions(active_turn_permissions);
         }
         if reconnect_pending || self.input_queue.has_unconfirmed_messages() {
             self.reconcile_recovered_messages(confirmed_message_ids);

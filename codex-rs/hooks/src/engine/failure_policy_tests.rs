@@ -106,7 +106,7 @@ async fn run(engine: &ClaudeHooksEngine, event: HookEventName) -> (bool, Vec<Hoo
         }
         HookEventName::PermissionRequest => {
             let outcome = engine
-                .run_permission_request(PermissionRequestRequest {
+                .run_permission_request_policy(PermissionRequestRequest {
                     session_id: ThreadId::new(),
                     turn_id: "turn".to_string(),
                     subagent: None,

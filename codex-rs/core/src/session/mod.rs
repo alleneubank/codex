@@ -3635,6 +3635,7 @@ impl Session {
         available_decisions: Option<Vec<ReviewDecision>>,
         command_environment: Option<&TurnEnvironment>,
         mut command_approval: Option<&mut command_approval::CommandApproval>,
+        permission_observer: Option<crate::tools::PermissionRequestObserver>,
     ) -> ReviewDecision {
         let (network_approval_context, turn_binding) = network_approval.unzip();
         let user_wait_owner = self.user_wait_timing_owner(turn_context, timing_call_id);
@@ -3787,6 +3788,9 @@ impl Session {
         let _user_wait = self.start_user_wait_timing(turn_context, user_wait_owner.as_deref());
         self.send_event(turn_context, EventMsg::ExecApprovalRequest(request))
             .await;
+        if let Some(observer) = permission_observer {
+            observer.dispatch(self).await;
+        }
         let Ok((decision, command)) = (&mut prompt.reply).await else {
             return ReviewDecision::Abort;
         };
@@ -4010,7 +4014,7 @@ impl Session {
         call_id: String,
         args: RequestUserInputArgs,
     ) -> Option<RequestUserInputResponse> {
-        self.prompt_user(turn_context, call_id, args, /*verify*/ false)
+        self.prompt_user(turn_context, call_id, args, /*verify*/ false, /*permission_observer*/ None)
             .await
     }
 
@@ -4020,6 +4024,7 @@ impl Session {
         call_id: String,
         args: RequestUserInputArgs,
         verify: bool,
+        permission_observer: Option<crate::tools::PermissionRequestObserver>,
     ) -> Option<RequestUserInputResponse> {
         let user_wait_owner = self.user_wait_timing_owner(turn_context, Some(&call_id));
         let elicitation = self.services.elicitations.register();
@@ -4053,6 +4058,9 @@ impl Session {
         prompt.reply_id = Some(registration.id);
         self.send_event(turn_context, EventMsg::RequestUserInput(prompt))
             .await;
+        if let Some(observer) = permission_observer {
+            observer.dispatch(self).await;
+        }
         let mut accepted = registration.recv(self, |p| &p.questions).await?;
         drop(user_wait);
         drop(elicitation);
