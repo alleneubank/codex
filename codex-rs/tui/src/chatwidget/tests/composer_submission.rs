@@ -3183,6 +3183,7 @@ async fn restore_thread_input_state_applies_running_state_policy() {
         task_running: true,
         agent_turn_running: true,
         input_turn_id: None,
+        active_turn_permissions: None,
     };
     chat.restore_thread_input_state(
         Some(input_state.clone()),

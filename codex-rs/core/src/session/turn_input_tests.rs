@@ -261,6 +261,7 @@ async fn stale_execution_approvals_follow_the_requester_or_the_serving_task() {
             /*available_decisions*/ None,
             /*command_environment*/ None,
             /*command_approval*/ None,
+            /*permission_observer*/ None,
         )
     };
     let origin = (

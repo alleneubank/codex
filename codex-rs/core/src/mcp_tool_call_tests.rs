@@ -2771,6 +2771,7 @@ async fn dispatched_mcp_approval_with_closed_response_is_classified_as_approval(
                 call_id,
                 &action,
                 /*allow_conversation_grant*/ false,
+                /*permission_observer*/ None,
             )
             .await
         }
