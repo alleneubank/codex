@@ -586,6 +586,9 @@ impl ChatWidget {
         }
         self.dismiss_backend_banner_for_new_turn();
         self.note_realtime_typed_input(&submitted_message.text);
+        if render_in_history {
+            self.capture_custom_status_line_turn_permissions();
+        }
         if let Some(stash) = self.prompt_stash.as_mut() {
             if render_before_submit {
                 stash.restore =
