@@ -274,6 +274,7 @@ impl ToolExecutor<ToolInvocation> for ConfigTool {
                     RequestId::String(invocation.call_id.to_string().into()),
                     proposal.confirmation(file.is_some()),
                     Some(&target),
+                    /*permission_observer*/ None,
                 )
                 .await
                 .filter(|reply| reply.action == ElicitationAction::Accept)

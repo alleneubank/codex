@@ -743,6 +743,7 @@ async fn request_mcp_server_elicitation_waits_for_user_response(
                     codex_mcp::McpServerKey::unscoped("codex_apps"),
                     RequestId::String("request-1".into()),
                     request,
+                    /*permission_observer*/ None,
                 )
                 .await
         }
