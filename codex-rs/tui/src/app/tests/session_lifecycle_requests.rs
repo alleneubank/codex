@@ -9053,12 +9053,12 @@ terminal_visualization_instructions = true
             app.harness_overrides.additional_writable_roots = vec![extra.clone()];
             app.threads.overview.requested_permission_profiles.insert(
                 unsaved,
-                PermissionProfileSelection {
+                config_persistence::PermissionSelectionIntent::Picker(PermissionProfileSelection {
                     profile_id: ":workspace".into(),
                     approval_policy: None,
                     approvals_reviewer: None,
                     display_label: "Workspace".into(),
-                },
+                }),
             );
         }
         requests.lock().expect("request recorder lock").clear();

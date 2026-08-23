@@ -138,6 +138,7 @@ impl App {
                 .overview
                 .requested_permission_profiles
                 .get(&thread_id)
+                .and_then(super::config_persistence::PermissionSelectionIntent::picker)
             {
                 return Some(selection.clone());
             }

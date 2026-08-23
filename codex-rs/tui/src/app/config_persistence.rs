@@ -108,6 +108,28 @@ impl RuntimeOverrides {
     }
 }
 
+/// The origin of an accepted profile request determines where its settings carry forward.
+#[derive(Clone, Debug)]
+pub(super) enum PermissionSelectionIntent {
+    Picker(PermissionProfileSelection),
+    Shortcut(PermissionProfileSelection),
+}
+
+impl PermissionSelectionIntent {
+    pub(super) fn selection(&self) -> &PermissionProfileSelection {
+        match self {
+            Self::Picker(selection) | Self::Shortcut(selection) => selection,
+        }
+    }
+
+    pub(super) fn picker(&self) -> Option<&PermissionProfileSelection> {
+        match self {
+            Self::Picker(selection) => Some(selection),
+            Self::Shortcut(_) => None,
+        }
+    }
+}
+
 impl App {
     pub(super) fn resume_permission_overrides(
         &self,
@@ -323,13 +345,8 @@ impl App {
     pub(super) async fn select_permission_profile(
         &mut self,
         app_server: &mut AppServerSession,
-        mut selection: PermissionProfileSelection,
+        selection: PermissionProfileSelection,
     ) {
-        if self.reject_pending_permission_change() {
-            self.chat_widget
-                .retain_input_after_failed_permission_selection();
-            return;
-        }
         let Some(thread_id) = self.chat_widget.thread_id() else {
             self.chat_widget
                 .retain_input_after_failed_permission_selection();
@@ -338,46 +355,54 @@ impl App {
             );
             return;
         };
-        let config = self.chat_widget.config_ref();
-        let already_selected = !self
+        self.apply_permission_selection(
+            app_server,
+            thread_id,
+            PermissionSelectionIntent::Picker(selection),
+        )
+        .await;
+    }
+
+    pub(super) async fn apply_permission_selection(
+        &mut self,
+        app_server: &mut AppServerSession,
+        thread_id: ThreadId,
+        mut intent: PermissionSelectionIntent,
+    ) {
+        if self.reject_pending_permission_change() {
+            if intent.picker().is_some() {
+                self.chat_widget
+                    .retain_input_after_failed_permission_selection();
+            }
+            return;
+        }
+        let previous = self
             .threads
             .overview
             .requested_permission_profiles
-            .contains_key(&thread_id)
-            && config
-                .permissions
-                .active_permission_profile()
-                .is_some_and(|profile| profile.id == selection.profile_id)
-            && selection.approval_policy.is_none_or(|policy| {
-                config.permissions.approval_policy.value() == policy.to_core()
-            })
-            && selection
-                .approvals_reviewer
-                .is_none_or(|reviewer| config.approvals_reviewer == reviewer);
-        if already_selected && selection.profile_id.starts_with(':') {
-            self.threads
-                .overview
-                .selected_permission_profiles
-                .insert(thread_id, selection.profile_id);
-            self.chat_widget.submit_initial_user_message_if_pending();
+            .get(&thread_id);
+        let matches_current = self.permission_selection_matches_widget(intent.selection());
+        let already_current = previous.is_none() && matches_current;
+        let builtin = intent.selection().profile_id.starts_with(':');
+        let skip_request = already_current && builtin && intent.picker().is_some();
+        if !skip_request
+            && !self
+                .request_thread_permission_profile(app_server, thread_id, intent.selection())
+                .await
+        {
             return;
         }
-        let params = ThreadSettingsUpdateParams {
-            thread_id: thread_id.to_string(),
-            permissions: Some(selection.profile_id.clone()),
-            approval_policy: selection.approval_policy,
-            approvals_reviewer: selection.approvals_reviewer.map(Into::into),
-            ..Default::default()
-        };
-        match app_server.thread_settings_update(params).await {
-            Ok(true) => {
-                // Omission preserves the active value on update, but uses defaults on start.
-                // Retain effective intent across consecutive requests before confirmation.
+
+        let config = self.chat_widget.config_ref();
+        match &mut intent {
+            PermissionSelectionIntent::Picker(selection) => {
+                // An omitted field inherits the accepted request that preceded this one.
                 let previous = self
                     .threads
                     .overview
                     .requested_permission_profiles
-                    .get(&thread_id);
+                    .get(&thread_id)
+                    .map(PermissionSelectionIntent::selection);
                 selection.approval_policy = selection
                     .approval_policy
                     .or_else(|| previous.and_then(|profile| profile.approval_policy))
@@ -390,36 +415,93 @@ impl App {
                     .overview
                     .selected_permission_profiles
                     .insert(thread_id, selection.profile_id.clone());
-                // Custom profiles still go to the server so edited definitions are reloaded.
-                // An unchanged selection may not emit a settings notification.
-                if !already_selected {
-                    self.threads
-                        .overview
-                        .requested_permission_profiles
-                        .insert(thread_id, selection.clone());
+                // The server can coalesce a return to the currently displayed settings.
+                // The acknowledged picker choice still supplies the carry-forward policy.
+                if builtin && self.permission_selection_matches_widget(selection) {
+                    self.adopt_server_permissions();
                 }
-                self.chat_widget.add_info_message(
-                    format!(
-                        "Permission selection requested: {}",
-                        selection.display_label
-                    ),
-                    /*hint*/ None,
-                );
-                self.chat_widget.submit_initial_user_message_if_pending();
             }
+            PermissionSelectionIntent::Shortcut(_) => {
+                self.threads
+                    .overview
+                    .selected_permission_profiles
+                    .remove(&thread_id);
+            }
+        }
+
+        if skip_request {
+            self.chat_widget.submit_initial_user_message_if_pending();
+        } else {
+            let selection = intent.selection().clone();
+            // Re-reading an unchanged custom profile may produce no notification.
+            if !already_current || intent.picker().is_none() {
+                self.threads
+                    .overview
+                    .requested_permission_profiles
+                    .insert(thread_id, intent);
+            }
+            self.permission_profile_requested(&selection);
+        }
+    }
+
+    pub(super) fn permission_selection_matches_widget(
+        &self,
+        selection: &PermissionProfileSelection,
+    ) -> bool {
+        let config = self.chat_widget.config_ref();
+        config
+            .permissions
+            .active_permission_profile()
+            .is_some_and(|profile| profile.id == selection.profile_id)
+            && selection
+                .approval_policy
+                .is_none_or(|policy| config.permissions.approval_policy.value() == policy.to_core())
+            && selection
+                .approvals_reviewer
+                .is_none_or(|reviewer| config.approvals_reviewer == reviewer)
+    }
+
+    async fn request_thread_permission_profile(
+        &mut self,
+        app_server: &mut AppServerSession,
+        thread_id: ThreadId,
+        selection: &PermissionProfileSelection,
+    ) -> bool {
+        let params = ThreadSettingsUpdateParams {
+            thread_id: thread_id.to_string(),
+            permissions: Some(selection.profile_id.clone()),
+            approval_policy: selection.approval_policy,
+            approvals_reviewer: selection.approvals_reviewer.map(Into::into),
+            ..Default::default()
+        };
+        match app_server.thread_settings_update(params).await {
+            Ok(true) => true,
             Ok(false) => {
                 self.chat_widget
                     .retain_input_after_failed_permission_selection();
                 self.chat_widget
                     .add_error_message("Permission selection requires a newer app server.".into());
+                false
             }
             Err(error) => {
                 self.chat_widget
                     .retain_input_after_failed_permission_selection();
                 self.chat_widget
                     .add_error_message(format!("Failed to select permissions: {error:#}"));
+                false
             }
         }
+    }
+
+    fn permission_profile_requested(&mut self, selection: &PermissionProfileSelection) {
+        self.chat_widget.add_info_message(
+            format!(
+                "Permission selection requested: {}",
+                selection.display_label
+            ),
+            /*hint*/ None,
+        );
+        self.chat_widget.submit_initial_user_message_if_pending();
     }
 
     pub(super) fn reject_pending_permission_change(&mut self) -> bool {
@@ -462,6 +544,7 @@ impl App {
             .overview
             .requested_permission_profiles
             .get(&thread_id)
+            .and_then(PermissionSelectionIntent::picker)
         {
             return Some(selection.clone());
         }
