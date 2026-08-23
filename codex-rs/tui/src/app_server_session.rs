@@ -2210,7 +2210,21 @@ impl AppServerSession {
                 .cloned()
                 .map(crate::config_update::directory_spelling)
                 != expected_cwd;
-        if mismatch || changed_environments || changed_cwd {
+        // An explicitly requested child selection must be the one the server applied.
+        let unconfirmed_selection = permission_mode == ForkPermissionMode::InheritSaved
+            && selected_profile.is_some_and(|selected| {
+                response
+                    .active_permission_profile
+                    .as_ref()
+                    .is_none_or(|active| active.id != selected.profile_id)
+                    || selected
+                        .approval_policy
+                        .is_some_and(|policy| response.approval_policy != policy)
+                    || selected
+                        .approvals_reviewer
+                        .is_some_and(|reviewer| response.approvals_reviewer.to_core() != reviewer)
+            });
+        if mismatch || unconfirmed_selection || changed_environments || changed_cwd {
             if let Ok(child) = ThreadId::from_string(&response.thread.id)
                 && child != thread_id
             {

@@ -958,6 +958,97 @@ async fn new_sessions_preserve_yolo_launch_and_later_permission_choices() -> Res
     Ok(())
 }
 
+/// A shortcut after a picker choice changes only its own thread. /new keeps the picker choice.
+#[tokio::test]
+async fn new_sessions_keep_the_picker_choice_after_a_permission_shortcut() -> Result<()> {
+    for confirm_shortcut in [true, false] {
+        let (mut app, _events, _ops) = make_test_app_with_channels().await;
+        app.harness_overrides.approval_policy = Some(AskForApproval::Never.to_core());
+        app.harness_overrides.sandbox_mode =
+            Some(codex_protocol::config_types::SandboxMode::DangerFullAccess);
+        app.config
+            .permissions
+            .approval_policy
+            .set(AskForApproval::Never.to_core())?;
+        app.config
+            .permissions
+            .set_permission_profile(PermissionProfile::Disabled)?;
+        let mut server = start_config_write_test_app_server(&app).await?;
+        let backend = server.backend_id();
+        app.bind_test_backend(backend);
+        let started = server.start_thread(&app.config).await?;
+        let thread_id = started.session.thread_id;
+        app.enqueue_primary_thread_session(started.session, started.turns)
+            .await?;
+        let read_only = PermissionProfileSelection {
+            profile_id: ":read-only".into(),
+            approval_policy: Some(AskForApproval::OnRequest),
+            approvals_reviewer: Some(ApprovalsReviewer::User),
+            display_label: "Read only".into(),
+        };
+        app.select_permission_profile(&mut server, read_only.clone())
+            .await;
+        let settings = next_thread_settings_updated(&mut server, thread_id).await;
+        app.enqueue_thread_notification(
+            thread_id,
+            ServerNotification::ThreadSettingsUpdated(settings),
+        )
+        .await?;
+        app.apply_permission_shortcut(
+            &mut server,
+            Some(backend),
+            thread_id,
+            PermissionProfileSelection {
+                profile_id: ":danger-full-access".into(),
+                approval_policy: Some(AskForApproval::Never),
+                approvals_reviewer: Some(ApprovalsReviewer::User),
+                display_label: "Full Access".into(),
+            },
+        )
+        .await;
+        if confirm_shortcut {
+            let settings = next_thread_settings_updated(&mut server, thread_id).await;
+            app.enqueue_thread_notification(
+                thread_id,
+                ServerNotification::ThreadSettingsUpdated(settings),
+            )
+            .await?;
+        }
+        assert_eq!(
+            app.new_session_permission_selection()
+                .map(|selection| (selection.profile_id, selection.approval_policy)),
+            Some((read_only.profile_id.clone(), read_only.approval_policy))
+        );
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        app.start_fresh_session(
+            &mut tui,
+            &mut server,
+            FreshSessionStart::PreserveCurrentView(None),
+            /*initial_user_message*/ None,
+            /*new_thread_name*/ None,
+        )
+        .await;
+        let new_thread = app.chat_widget.thread_id().expect("new thread");
+        assert_ne!(new_thread, thread_id);
+        let session = app.root_session().await.expect("new session");
+        assert_eq!(
+            (
+                session.active_permission_profile.map(|profile| profile.id),
+                session.approval_policy,
+                session.permission_profile,
+            ),
+            (
+                Some(":read-only".to_string()),
+                AskForApproval::OnRequest,
+                PermissionProfile::read_only(),
+            ),
+            "confirm_shortcut={confirm_shortcut}"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn new_session_preserves_vim_line_yank() -> Result<()> {
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
