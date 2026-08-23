@@ -3,6 +3,7 @@
 //! These surfaces are tightly related because changing one often redirects
 //! into another, especially while Plan mode is active.
 
+use super::effort_popup::ReasoningSelectionScope;
 use super::session_model_selection::PickerScope;
 use super::*;
 use crate::model_catalog::LUNA_RESERVE_MODEL;
@@ -377,6 +378,22 @@ impl ChatWidget {
         })]
     }
 
+    fn reasoning_selection_actions(
+        &self,
+        model: String,
+        effort: Option<ReasoningEffortConfig>,
+        scope: ReasoningSelectionScope,
+    ) -> Vec<SelectionAction> {
+        match scope {
+            ReasoningSelectionScope::PersistedDefault => {
+                self.model_selection_actions(model, effort)
+            }
+            ReasoningSelectionScope::CurrentSession => {
+                self.session_reasoning_selection_actions(model, effort)
+            }
+        }
+    }
+
     pub(super) fn should_prompt_plan_mode_reasoning_scope(
         &self,
         selected_model: &str,
@@ -525,6 +542,14 @@ impl ChatWidget {
     /// Max and Ultra require an explicit second step so expensive efforts cannot
     /// be selected accidentally while moving through the normal effort scale.
     pub(crate) fn open_reasoning_popup(&mut self, preset: ModelPreset) {
+        self.open_reasoning_popup_for_scope(preset, ReasoningSelectionScope::PersistedDefault);
+    }
+
+    pub(super) fn open_reasoning_popup_for_scope(
+        &mut self,
+        preset: ModelPreset,
+        scope: ReasoningSelectionScope,
+    ) {
         let default_effort = self.model_selection_default_reasoning_effort(&preset);
         let supported = &preset.supported_reasoning_efforts;
         let in_plan_mode =
@@ -562,7 +587,10 @@ impl ChatWidget {
             .into_iter()
             .partition(|effort| !Self::is_advanced_reasoning_effort(effort));
 
-        if choices.len() == 1 && advanced_choices.is_empty() {
+        if scope == ReasoningSelectionScope::PersistedDefault
+            && choices.len() == 1
+            && advanced_choices.is_empty()
+        {
             for action in self.model_selection_actions(preset.model, choices.first().cloned()) {
                 action(&self.app_event_tx);
             }
@@ -578,7 +606,9 @@ impl ChatWidget {
         let (current_model, current_effort) = self.selected_model_and_effort();
         let is_current_model = current_model == preset.model;
         let highlight_choice = if is_current_model {
-            if in_plan_mode {
+            if scope == ReasoningSelectionScope::CurrentSession {
+                self.effective_reasoning_effort()
+            } else if in_plan_mode {
                 self.config
                     .plan_mode_reasoning_effort
                     .clone()
@@ -620,14 +650,19 @@ impl ChatWidget {
             };
 
             let choice_effort = Some(effort);
-            let actions = self.model_selection_actions(model_slug.clone(), choice_effort.clone());
+            let actions =
+                self.reasoning_selection_actions(model_slug.clone(), choice_effort.clone(), scope);
 
             items.push(SelectionItem {
                 name: effort_label,
                 description,
                 selected_description,
                 is_current: is_current_model && Some(choice) == highlight_choice.as_ref(),
-                secondary_action: self.session_model_shortcut(model_slug.clone(), choice_effort),
+                secondary_action: if scope == ReasoningSelectionScope::PersistedDefault {
+                    self.session_model_shortcut(model_slug.clone(), choice_effort)
+                } else {
+                    None
+                },
                 actions,
                 dismiss_on_select: true,
                 ..Default::default()
@@ -648,9 +683,19 @@ impl ChatWidget {
             let preset_for_action = preset;
             let scoped = self.scope_model_picker_event();
             let actions: Vec<SelectionAction> = vec![Box::new(move |tx| {
-                tx.send(scoped(AppEvent::OpenAdvancedReasoningPopup {
-                    model: preset_for_action.clone(),
-                }));
+                let event = match scope {
+                    ReasoningSelectionScope::PersistedDefault => {
+                        AppEvent::OpenAdvancedReasoningPopup {
+                            model: preset_for_action.clone(),
+                        }
+                    }
+                    ReasoningSelectionScope::CurrentSession => {
+                        AppEvent::OpenSessionAdvancedReasoningPopup {
+                            model: preset_for_action.clone(),
+                        }
+                    }
+                };
+                tx.send(scoped(event));
             })];
             items.push(SelectionItem {
                 name: "More reasoning…".to_string(),
@@ -717,6 +762,24 @@ impl ChatWidget {
 
     /// Open the explicit Max/Ultra effort picker for the given model.
     pub(crate) fn open_advanced_reasoning_popup(&mut self, preset: ModelPreset) {
+        self.open_advanced_reasoning_popup_for_scope(
+            preset,
+            ReasoningSelectionScope::PersistedDefault,
+        );
+    }
+
+    pub(crate) fn open_session_advanced_reasoning_popup(&mut self, preset: ModelPreset) {
+        self.open_advanced_reasoning_popup_for_scope(
+            preset,
+            ReasoningSelectionScope::CurrentSession,
+        );
+    }
+
+    fn open_advanced_reasoning_popup_for_scope(
+        &mut self,
+        preset: ModelPreset,
+        scope: ReasoningSelectionScope,
+    ) {
         let mut choices = preset
             .supported_reasoning_efforts
             .iter()
@@ -750,14 +813,18 @@ impl ChatWidget {
                 }
                 _ => unreachable!("advanced choices are limited to Max and Ultra"),
             };
-            let actions = self.model_selection_actions(model_slug.clone(), Some(effort.clone()));
+            let actions =
+                self.reasoning_selection_actions(model_slug.clone(), Some(effort.clone()), scope);
 
             items.push(SelectionItem {
                 name: Self::reasoning_effort_label(&effort),
                 description: Some(description.to_string()),
                 is_current: is_current_model && Some(&effort) == highlight_choice.as_ref(),
-                secondary_action: self
-                    .session_model_shortcut(model_slug.clone(), Some(effort.clone())),
+                secondary_action: if scope == ReasoningSelectionScope::PersistedDefault {
+                    self.session_model_shortcut(model_slug.clone(), Some(effort.clone()))
+                } else {
+                    None
+                },
                 actions,
                 dismiss_on_select: true,
                 ..Default::default()
