@@ -64,8 +64,9 @@ pub(super) struct OverviewThreads {
     pub(super) refresh_notifications: HashMap<ThreadId, Vec<ServerNotification>>,
     /// Explicit permission-profile choices for new-session carryover, retained across navigation.
     pub(super) selected_permission_profiles: HashMap<ThreadId, String>,
-    /// Accepted menu requests; unchanged settings may never produce a notification.
-    pub(super) requested_permission_profiles: HashMap<ThreadId, PermissionProfileSelection>,
+    /// In-flight picker and shortcut intents share the thread settings confirmation path.
+    pub(super) requested_permission_profiles:
+        HashMap<ThreadId, config_persistence::PermissionSelectionIntent>,
     /// Keep new tasks subscribed and reusable until a first turn makes them resumable.
     pub(super) blank_sessions: HashMap<ThreadId, crate::app_server_session::AppServerStartedThread>,
     /// The launch session to release on a successful switch if it is still a blank.

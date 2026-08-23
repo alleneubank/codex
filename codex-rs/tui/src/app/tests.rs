@@ -12703,10 +12703,10 @@ async fn selecting_cyber_model_defaults_active_thread_to_auto_review() {
             .pending_server_profiles
             .remove(&thread_id)
             .unwrap();
-        app.threads
-            .overview
-            .requested_permission_profiles
-            .insert(thread_id, previous_selection);
+        app.threads.overview.requested_permission_profiles.insert(
+            thread_id,
+            config_persistence::PermissionSelectionIntent::Picker(previous_selection),
+        );
         app.handle_event(
             &mut tui,
             &mut app_server,

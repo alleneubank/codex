@@ -578,6 +578,7 @@ impl App {
                         .overview
                         .requested_permission_profiles
                         .remove(&id)
+                        .and_then(|intent| intent.picker().cloned())
                 })
         });
         if let Some(selection) = &pending_displayed_profile {

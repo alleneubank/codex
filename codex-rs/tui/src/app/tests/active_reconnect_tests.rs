@@ -248,12 +248,12 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             app.runtime_approvals_reviewer_override = Some(ApprovalsReviewer::User);
             app.threads.overview.requested_permission_profiles.insert(
                 id,
-                PermissionProfileSelection {
+                config_persistence::PermissionSelectionIntent::Picker(PermissionProfileSelection {
                     profile_id: "server-only".into(),
                     approval_policy: None,
                     approvals_reviewer: None,
                     display_label: "server-only".into(),
-                },
+                }),
             );
         }
         if edit_offline {

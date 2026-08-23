@@ -1289,42 +1289,32 @@ impl App {
         archived_thread::update_archived_thread(self, thread_id, &notification);
         let mut confirmed_profile = None;
         if let ServerNotification::ThreadSettingsUpdated(notification) = &notification {
-            self.apply_thread_settings_to_cached_session(thread_id, &notification.thread_settings)
+            let settings = &notification.thread_settings;
+            self.apply_thread_settings_to_cached_session(thread_id, settings)
                 .await;
             if self
                 .threads
                 .pending_server_profiles
                 .get(&thread_id)
-                .or_else(|| {
-                    self.threads
-                        .overview
-                        .requested_permission_profiles
-                        .get(&thread_id)
-                })
-                .is_some_and(|selected| {
-                    notification
-                        .thread_settings
-                        .active_permission_profile
-                        .as_ref()
-                        .is_some_and(|active| active.id == selected.profile_id)
-                        && selected.approval_policy.is_none_or(|policy| {
-                            notification.thread_settings.approval_policy == policy
-                        })
-                        && selected.approvals_reviewer.is_none_or(|reviewer| {
-                            notification.thread_settings.approvals_reviewer.to_core() == reviewer
-                        })
-                })
+                .is_some_and(|selection| selection.matches_thread_settings(settings))
             {
                 confirmed_profile = self
                     .threads
                     .pending_server_profiles
                     .remove(&thread_id)
-                    .or_else(|| {
-                        self.threads
-                            .overview
-                            .requested_permission_profiles
-                            .remove(&thread_id)
-                    });
+                    .map(super::config_persistence::PermissionSelectionIntent::Picker);
+            } else if self
+                .threads
+                .overview
+                .requested_permission_profiles
+                .get(&thread_id)
+                .is_some_and(|intent| intent.selection().matches_thread_settings(settings))
+            {
+                confirmed_profile = self
+                    .threads
+                    .overview
+                    .requested_permission_profiles
+                    .remove(&thread_id);
             }
         }
         let inferred_session = if let ServerNotification::ThreadStarted(started) = &notification
@@ -1453,26 +1443,39 @@ impl App {
         {
             self.chat_widget
                 .on_thread_settings_updated(settings.clone());
-            if confirmed_profile.is_some()
-                || settings
-                    .thread_settings
-                    .active_permission_profile
-                    .as_ref()
-                    .is_some_and(|profile| {
-                        self.threads
-                            .overview
-                            .selected_permission_profiles
-                            .get(&thread_id)
-                            == Some(&profile.id)
-                    })
-            {
-                // Also adopt changed custom definitions and settings from another client
-                // after a no-op re-selection that needed no pending request.
-                self.adopt_server_permissions();
-            } else if self.primary_thread_id == Some(thread_id)
-                && !self.chat_widget.is_read_only_view()
-            {
-                self.reconcile_local_permissions();
+            match &confirmed_profile {
+                Some(super::config_persistence::PermissionSelectionIntent::Picker(_)) => {
+                    self.adopt_server_permissions();
+                }
+                Some(super::config_persistence::PermissionSelectionIntent::Shortcut(_)) => {}
+                // A snapshot can already be queued when a newer choice is accepted.
+                // Only confirmation of that choice may update carry-forward settings.
+                None if self
+                    .threads
+                    .overview
+                    .requested_permission_profiles
+                    .contains_key(&thread_id) => {}
+                None => {
+                    if settings
+                        .thread_settings
+                        .active_permission_profile
+                        .as_ref()
+                        .is_some_and(|profile| {
+                            self.threads
+                                .overview
+                                .selected_permission_profiles
+                                .get(&thread_id)
+                                == Some(&profile.id)
+                        })
+                    {
+                        // A no-op custom re-selection may have reloaded its definition.
+                        self.adopt_server_permissions();
+                    } else if self.primary_thread_id == Some(thread_id)
+                        && !self.chat_widget.is_read_only_view()
+                    {
+                        self.reconcile_local_permissions();
+                    }
+                }
             }
             notification = None;
         }

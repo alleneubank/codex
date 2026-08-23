@@ -175,10 +175,8 @@ impl App {
             None => Address::Pending(self.thread_views.selected.backend_id()),
         };
         if self.thread_views.selected != selected {
-            self.thread_views
-                .current_mut()
-                .chat_widget
-                .invalidate_custom_status_line_requests();
+            let view = self.thread_views.current_mut();
+            view.chat_widget.invalidate_custom_status_line_requests();
             self.thread_views.selected = selected;
         }
     }
