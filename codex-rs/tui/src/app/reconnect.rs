@@ -664,7 +664,8 @@ impl App {
                 .threads
                 .overview
                 .requested_permission_profiles
-                .remove(&id);
+                .remove(&id)
+                .and_then(|intent| intent.picker().cloned());
             if pending.is_some() || requested.is_some() {
                 self.clear_runtime_permission_overrides();
             }

@@ -370,6 +370,13 @@ impl App {
                         );
                         return Ok(AppRunControl::Continue);
                     }
+                    let selected_profile = match self.fork_permission_selection(thread_id) {
+                        Ok(selection) => selection,
+                        Err(message) => {
+                            self.chat_widget.add_error_message(message.into());
+                            return Ok(AppRunControl::Continue);
+                        }
+                    };
                     self.chat_widget.fork_in_progress = true;
                     // This handler awaits the fork outside the draw loop. Paint before waiting.
                     let screen_size = tui.prepare_draw_size()?;
@@ -385,7 +392,6 @@ impl App {
                     fork_config.service_tier = self.chat_widget.configured_service_tier();
                     fork_config.model_reasoning_effort =
                         self.chat_widget.current_reasoning_effort();
-                    let selected_profile = self.selected_server_profile(thread_id);
                     let cloud = app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud;
                     let settings = self.local_settings.clone();
                     let permissions = self.chat_widget.fork_parent_permissions().filter(|_| !from_locked_thread);
@@ -1500,8 +1506,8 @@ impl App {
                         .open_plan_reasoning_scope_prompt(model, effort);
                 }
             }
-            AppEvent::ApplyPermissionShortcut { thread_id, selection } => {
-                self.apply_permission_shortcut(app_server, thread_id, selection).await;
+            AppEvent::ApplyPermissionShortcut { backend, thread_id, selection } => {
+                self.apply_permission_shortcut(app_server, backend, thread_id, selection).await;
             }
             AppEvent::OpenFeedback => {
                 let share = self.feedback_share_target(app_server).await;

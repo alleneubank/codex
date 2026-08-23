@@ -94,8 +94,11 @@ pub(super) struct OverviewThreads {
     pub(super) refresh_notifications: HashMap<ThreadId, Vec<ServerNotification>>,
     /// Explicit permission-profile choices for new-session carryover, retained across navigation.
     pub(super) selected_permission_profiles: HashMap<ThreadId, String>,
-    /// Accepted menu requests; unchanged settings may never produce a notification.
-    pub(super) requested_permission_profiles: HashMap<ThreadId, PermissionProfileSelection>,
+    /// In-flight picker and shortcut intents share the thread settings confirmation path.
+    pub(super) requested_permission_profiles:
+        HashMap<ThreadId, config_persistence::PermissionSelectionIntent>,
+    /// Settings each thread held before its first shortcut since the last picker choice.
+    pub(super) shortcut_bases: HashMap<ThreadId, config_persistence::ShortcutBase>,
     /// Keep new tasks subscribed and reusable until a first turn makes them resumable.
     pub(super) blank_sessions: HashMap<ThreadId, crate::app_server_session::AppServerStartedThread>,
     /// Empty editors we left. Defer cleanup until the switch and any pin change finish.

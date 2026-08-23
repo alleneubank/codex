@@ -384,8 +384,12 @@ impl App {
         let selected = if let Some(thread_id) = self.chat_widget.thread_id()
             && !viewing
         {
-            if let Some(selection) = overview.requested_permission_profiles.get(&thread_id) {
-                return Some(selection.clone());
+            use super::config_persistence::CarryForward;
+            match self.carry_forward_selection(thread_id) {
+                CarryForward::Selection(selection) => return Some(selection),
+                // Unnamed settings came from config, which the new thread also starts from.
+                CarryForward::Unnamed => return None,
+                CarryForward::Default => {}
             }
             overview.selected_permission_profiles.get(&thread_id)?
         } else {
