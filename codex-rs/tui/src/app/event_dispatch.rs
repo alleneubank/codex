@@ -1684,6 +1684,9 @@ impl App {
             AppEvent::OpenAdvancedReasoningPopup { model } => {
                 self.chat_widget.open_advanced_reasoning_popup(model);
             }
+            AppEvent::OpenSessionAdvancedReasoningPopup { model } => {
+                self.chat_widget.open_session_advanced_reasoning_popup(model);
+            }
             AppEvent::OpenAllModelsPopup => {
                 self.chat_widget.open_all_models_popup();
             }
