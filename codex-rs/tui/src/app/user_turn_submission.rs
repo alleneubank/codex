@@ -248,6 +248,7 @@ fn turn_start_settings(
                 .overview
                 .requested_permission_profiles
                 .get(&thread_id)
+                .map(super::config_persistence::PermissionSelectionIntent::selection)
         });
     let mut selected_active =
         selected_profile.map(|profile| ActivePermissionProfile::new(profile.profile_id.clone()));

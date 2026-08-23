@@ -59,6 +59,49 @@ pub(super) fn resume_model_settings_for_overrides(
     }
 }
 
+/// The origin of an accepted profile request determines where its settings carry forward.
+#[derive(Clone, Debug)]
+pub(super) enum PermissionSelectionIntent {
+    Picker(PermissionProfileSelection),
+    Shortcut(PermissionProfileSelection),
+}
+
+impl PermissionSelectionIntent {
+    pub(super) fn selection(&self) -> &PermissionProfileSelection {
+        match self {
+            Self::Picker(selection) | Self::Shortcut(selection) => selection,
+        }
+    }
+
+    pub(super) fn picker(&self) -> Option<&PermissionProfileSelection> {
+        match self {
+            Self::Picker(selection) => Some(selection),
+            Self::Shortcut(_) => None,
+        }
+    }
+}
+
+/// Permissions a thread held before a confirmed shortcut changed them.
+///
+/// A shortcut applies only to its own thread, so threads created from it start here instead.
+#[derive(Clone, Debug)]
+pub(super) enum ShortcutBase {
+    Named(PermissionProfileSelection),
+    /// The prior settings had no named profile, so another thread cannot request them.
+    Unnamed,
+}
+
+/// The permissions that threads created from a thread start with.
+#[derive(Clone, Debug)]
+pub(super) enum CarryForward {
+    /// Request these settings explicitly.
+    Selection(PermissionProfileSelection),
+    /// The settings to carry have no named profile, so another thread cannot request them.
+    Unnamed,
+    /// Nothing was chosen on the thread, so new threads take their usual defaults.
+    Default,
+}
+
 impl App {
     pub(super) async fn rebuild_config_for_cwd(&self, cwd: PathBuf) -> Result<Config> {
         self.rebuild_config_for_cwd_from(
@@ -266,13 +309,8 @@ impl App {
     pub(super) async fn select_permission_profile(
         &mut self,
         app_server: &mut AppServerSession,
-        mut selection: PermissionProfileSelection,
+        selection: PermissionProfileSelection,
     ) {
-        if self.reject_pending_permission_change() {
-            self.chat_widget
-                .retain_input_after_failed_permission_selection();
-            return;
-        }
         let Some(thread_id) = self.chat_widget.thread_id() else {
             self.chat_widget
                 .retain_input_after_failed_permission_selection();
@@ -281,46 +319,69 @@ impl App {
             );
             return;
         };
-        let config = self.chat_widget.config_ref();
-        let already_selected = !self
+        self.apply_permission_selection(
+            app_server,
+            thread_id,
+            PermissionSelectionIntent::Picker(selection),
+        )
+        .await;
+    }
+
+    pub(super) async fn apply_permission_selection(
+        &mut self,
+        app_server: &mut AppServerSession,
+        thread_id: ThreadId,
+        mut intent: PermissionSelectionIntent,
+    ) {
+        if self.reject_pending_permission_change() {
+            if intent.picker().is_some() {
+                self.chat_widget
+                    .retain_input_after_failed_permission_selection();
+            }
+            return;
+        }
+        let previous = self
             .threads
             .overview
             .requested_permission_profiles
-            .contains_key(&thread_id)
-            && config
-                .permissions
-                .active_permission_profile()
-                .is_some_and(|profile| profile.id == selection.profile_id)
-            && selection.approval_policy.is_none_or(|policy| {
-                config.permissions.approval_policy.value() == policy.to_core()
-            })
-            && selection
-                .approvals_reviewer
-                .is_none_or(|reviewer| config.approvals_reviewer == reviewer);
-        if already_selected && selection.profile_id.starts_with(':') {
-            self.threads
-                .overview
-                .selected_permission_profiles
-                .insert(thread_id, selection.profile_id);
-            self.chat_widget.submit_initial_user_message_if_pending();
+            .get(&thread_id);
+        // A shortcut records what the thread held before it. An unsettled picker choice has
+        // not reached the server's confirmed settings yet, so that record would be stale.
+        let shortcut_base = match &intent {
+            PermissionSelectionIntent::Picker(_) => None,
+            PermissionSelectionIntent::Shortcut(_)
+                if previous.is_some_and(|previous| previous.picker().is_some()) =>
+            {
+                self.chat_widget.add_error_message(
+                    "Wait for your /permissions choice to apply before using a permission shortcut."
+                        .into(),
+                );
+                return;
+            }
+            PermissionSelectionIntent::Shortcut(_) => Some(self.confirmed_shortcut_base()),
+        };
+        let matches_current = self.permission_selection_matches_widget(intent.selection());
+        let already_current = previous.is_none() && matches_current;
+        let builtin = intent.selection().profile_id.starts_with(':');
+        let skip_request = already_current && builtin && intent.picker().is_some();
+        if !skip_request
+            && !self
+                .request_thread_permission_profile(app_server, thread_id, intent.selection())
+                .await
+        {
             return;
         }
-        let params = ThreadSettingsUpdateParams {
-            thread_id: thread_id.to_string(),
-            permissions: Some(selection.profile_id.clone()),
-            approval_policy: selection.approval_policy,
-            approvals_reviewer: selection.approvals_reviewer.map(Into::into),
-            ..Default::default()
-        };
-        match app_server.thread_settings_update(params).await {
-            Ok(true) => {
-                // Omission preserves the active value on update, but uses defaults on start.
-                // Retain effective intent across consecutive requests before confirmation.
+
+        let config = self.chat_widget.config_ref();
+        match &mut intent {
+            PermissionSelectionIntent::Picker(selection) => {
+                // An omitted field inherits the accepted request that preceded this one.
                 let previous = self
                     .threads
                     .overview
                     .requested_permission_profiles
-                    .get(&thread_id);
+                    .get(&thread_id)
+                    .map(PermissionSelectionIntent::selection);
                 selection.approval_policy = selection
                     .approval_policy
                     .or_else(|| previous.and_then(|profile| profile.approval_policy))
@@ -333,36 +394,101 @@ impl App {
                     .overview
                     .selected_permission_profiles
                     .insert(thread_id, selection.profile_id.clone());
-                // Custom profiles still go to the server so edited definitions are reloaded.
-                // An unchanged selection may not emit a settings notification.
-                if !already_selected {
+                self.threads.overview.shortcut_bases.remove(&thread_id);
+                // The server can coalesce a return to the currently displayed settings.
+                // The acknowledged picker choice still supplies the carry-forward policy.
+                if builtin && self.permission_selection_matches_widget(selection) {
+                    self.adopt_server_permissions();
+                }
+            }
+            PermissionSelectionIntent::Shortcut(_) => {
+                self.threads
+                    .overview
+                    .selected_permission_profiles
+                    .remove(&thread_id);
+                if let Some(base) = shortcut_base {
                     self.threads
                         .overview
-                        .requested_permission_profiles
-                        .insert(thread_id, selection.clone());
+                        .shortcut_bases
+                        .entry(thread_id)
+                        .or_insert(base);
                 }
-                self.chat_widget.add_info_message(
-                    format!(
-                        "Permission selection requested: {}",
-                        selection.display_label
-                    ),
-                    /*hint*/ None,
-                );
-                self.chat_widget.submit_initial_user_message_if_pending();
             }
+        }
+
+        if skip_request {
+            self.chat_widget.submit_initial_user_message_if_pending();
+        } else {
+            let selection = intent.selection().clone();
+            // Re-reading an unchanged custom profile may produce no notification.
+            if !already_current || intent.picker().is_none() {
+                self.threads
+                    .overview
+                    .requested_permission_profiles
+                    .insert(thread_id, intent);
+            }
+            self.permission_profile_requested(&selection);
+        }
+    }
+
+    pub(super) fn permission_selection_matches_widget(
+        &self,
+        selection: &PermissionProfileSelection,
+    ) -> bool {
+        let config = self.chat_widget.config_ref();
+        config
+            .permissions
+            .active_permission_profile()
+            .is_some_and(|profile| profile.id == selection.profile_id)
+            && selection
+                .approval_policy
+                .is_none_or(|policy| config.permissions.approval_policy.value() == policy.to_core())
+            && selection
+                .approvals_reviewer
+                .is_none_or(|reviewer| config.approvals_reviewer == reviewer)
+    }
+
+    async fn request_thread_permission_profile(
+        &mut self,
+        app_server: &mut AppServerSession,
+        thread_id: ThreadId,
+        selection: &PermissionProfileSelection,
+    ) -> bool {
+        let params = ThreadSettingsUpdateParams {
+            thread_id: thread_id.to_string(),
+            permissions: Some(selection.profile_id.clone()),
+            approval_policy: selection.approval_policy,
+            approvals_reviewer: selection.approvals_reviewer.map(Into::into),
+            ..Default::default()
+        };
+        match app_server.thread_settings_update(params).await {
+            Ok(true) => true,
             Ok(false) => {
                 self.chat_widget
                     .retain_input_after_failed_permission_selection();
                 self.chat_widget
                     .add_error_message("Permission selection requires a newer app server.".into());
+                false
             }
             Err(error) => {
                 self.chat_widget
                     .retain_input_after_failed_permission_selection();
                 self.chat_widget
                     .add_error_message(format!("Failed to select permissions: {error:#}"));
+                false
             }
         }
+    }
+
+    fn permission_profile_requested(&mut self, selection: &PermissionProfileSelection) {
+        self.chat_widget.add_info_message(
+            format!(
+                "Permission selection requested: {}",
+                selection.display_label
+            ),
+            /*hint*/ None,
+        );
+        self.chat_widget.submit_initial_user_message_if_pending();
     }
 
     pub(super) fn reject_pending_permission_change(&mut self) -> bool {
@@ -406,7 +532,68 @@ impl App {
             .overview
             .requested_permission_profiles
             .get(&thread_id)
+            .and_then(PermissionSelectionIntent::picker)
             .cloned()
+    }
+
+    /// The displayed thread's server-confirmed settings, as a base for a shortcut.
+    ///
+    /// The widget's own config can differ from the server's: it may hold local constraints or
+    /// a change the server has not confirmed. Only the server's snapshot describes the thread.
+    fn confirmed_shortcut_base(&self) -> ShortcutBase {
+        match self.chat_widget.confirmed_permissions.as_deref() {
+            Some(crate::session_state::ConfirmedPermissions {
+                active: Some(active),
+                policy,
+                reviewer,
+                ..
+            }) => ShortcutBase::Named(PermissionProfileSelection {
+                profile_id: active.id.clone(),
+                approval_policy: Some(*policy),
+                approvals_reviewer: Some(*reviewer),
+                display_label: active.id.clone(),
+            }),
+            _ => ShortcutBase::Unnamed,
+        }
+    }
+
+    /// The permissions that threads created from `thread_id` start with.
+    ///
+    /// A picker choice carries forward from the moment the server accepts it. A shortcut's
+    /// change stays on its own thread, so new threads start from what the thread held before it.
+    pub(super) fn carry_forward_selection(&self, thread_id: ThreadId) -> CarryForward {
+        let overview = &self.threads.overview;
+        if let Some(selection) = overview
+            .requested_permission_profiles
+            .get(&thread_id)
+            .and_then(PermissionSelectionIntent::picker)
+        {
+            return CarryForward::Selection(selection.clone());
+        }
+        match overview.shortcut_bases.get(&thread_id) {
+            Some(ShortcutBase::Named(selection)) => CarryForward::Selection(selection.clone()),
+            Some(ShortcutBase::Unnamed) => CarryForward::Unnamed,
+            None => CarryForward::Default,
+        }
+    }
+
+    /// The permissions a thread forked from `thread_id` requests explicitly.
+    ///
+    /// `None` inherits the parent's confirmed settings.
+    pub(super) fn fork_permission_selection(
+        &self,
+        thread_id: ThreadId,
+    ) -> Result<Option<PermissionProfileSelection>, &'static str> {
+        if self.chat_widget.thread_id() != Some(thread_id) {
+            return Ok(None);
+        }
+        match self.carry_forward_selection(thread_id) {
+            CarryForward::Selection(selection) => Ok(Some(selection)),
+            CarryForward::Unnamed => {
+                Err("Choose permissions with /permissions before forking this thread.")
+            }
+            CarryForward::Default => Ok(None),
+        }
     }
 
     // Clear the outgoing thread's choices before the new view can release queued input.

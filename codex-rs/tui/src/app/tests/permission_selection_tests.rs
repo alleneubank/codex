@@ -420,7 +420,9 @@ async fn custom_permission_selection_scenario() -> Result<()> {
     )
     .await;
     assert_eq!(
-        app.threads.overview.requested_permission_profiles[&thread_id].approval_policy,
+        app.threads.overview.requested_permission_profiles[&thread_id]
+            .selection()
+            .approval_policy,
         Some(AskForApproval::OnRequest)
     );
     let settings = next_thread_settings_updated(&mut server, thread_id).await;
@@ -482,7 +484,8 @@ async fn custom_permission_selection_scenario() -> Result<()> {
             app.threads
                 .overview
                 .requested_permission_profiles
-                .get(&thread_id),
+                .get(&thread_id)
+                .map(config_persistence::PermissionSelectionIntent::selection),
             crate::app_server_session::SideChatStorage::Temporary,
         ),
     )

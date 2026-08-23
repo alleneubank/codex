@@ -923,6 +923,13 @@ impl App {
                         );
                         return Ok(AppRunControl::Continue);
                     }
+                    let selected_profile = match self.fork_permission_selection(thread_id) {
+                        Ok(selection) => selection,
+                        Err(message) => {
+                            self.chat_widget.add_error_message(message.into());
+                            return Ok(AppRunControl::Continue);
+                        }
+                    };
                     self.chat_widget.fork_in_progress = true;
                     // This handler awaits the fork outside the draw loop. Paint before waiting.
                     let screen_size = tui.prepare_draw_size()?;
@@ -938,7 +945,6 @@ impl App {
                     fork_config.service_tier = self.chat_widget.configured_service_tier();
                     fork_config.model_reasoning_effort =
                         self.chat_widget.current_reasoning_effort();
-                    let selected_profile = self.selected_server_profile(thread_id);
                     let fork = app_server.fork_thread_at(
                         &self.local_settings,
                         fork_config,
@@ -2840,23 +2846,8 @@ impl App {
                                 || self
                                     .threads.overview.requested_permission_profiles
                                     .get(&thread_id)
-                                    .is_some_and(|selection| {
-                                        let config = self.chat_widget.config_ref();
-                                        config
-                                            .permissions
-                                            .active_permission_profile()
-                                            .is_none_or(|active| {
-                                                active.id != selection.profile_id
-                                            })
-                                            || selection.approval_policy.is_some_and(|policy| {
-                                                config.permissions.approval_policy.value()
-                                                    != policy.to_core()
-                                            })
-                                            || selection
-                                                .approvals_reviewer
-                                                .is_some_and(|reviewer| {
-                                                    config.approvals_reviewer != reviewer
-                                                })
+                                    .is_some_and(|intent| {
+                                        !self.permission_selection_matches_widget(intent.selection())
                                     })
                         })
                 {
@@ -3039,17 +3030,20 @@ impl App {
             }
             AppEvent::OpenFullAccessConfirmation {
                 preset,
-                return_to_permissions,
-                profile_selection,
+                context,
             } => {
+                if let crate::app_event::FullAccessConfirmationContext::PermissionShortcut { backend, thread_id, .. } = &context
+                    && self.permission_shortcut_owner(app_server, *backend, *thread_id).is_none()
+                {
+                    return Ok(AppRunControl::Continue);
+                }
                 self.chat_widget.open_full_access_confirmation(
                     preset,
-                    return_to_permissions,
-                    profile_selection,
+                    context,
                 );
             }
-            AppEvent::ApplyPermissionShortcut { thread_id, selection } => {
-                self.apply_permission_shortcut(app_server, thread_id, selection).await;
+            AppEvent::ApplyPermissionShortcut { backend, thread_id, selection } => {
+                self.apply_permission_shortcut(app_server, backend, thread_id, selection).await;
             }
             AppEvent::OpenFeedback => self.chat_widget.open_feedback(app_server.thread_params_mode()),
             AppEvent::OpenFeedbackNote {
