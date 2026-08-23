@@ -199,7 +199,10 @@ async fn kitty_physical_ctrl_c_cannot_confirm_full_access_through_list_binding()
             .find(|preset| preset.id == "full-access")
             .expect("full access preset");
         app.chat_widget.open_full_access_confirmation(
-            preset, /*return_to_permissions*/ false, /*profile_selection*/ None,
+            preset,
+            crate::app_event::FullAccessConfirmationContext::ApprovalPreset {
+                return_to_permissions: false,
+            },
         );
         assert!(
             render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("Enable full access?")

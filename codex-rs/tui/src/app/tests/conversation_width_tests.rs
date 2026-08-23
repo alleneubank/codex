@@ -275,7 +275,10 @@ async fn max_conversation_width_keeps_full_access_dialog_centered_over_capped_ba
         .find(|preset| preset.id == "full-access")
         .unwrap();
     app.chat_widget.open_full_access_confirmation(
-        preset, /*return_to_permissions*/ true, /*profile_selection*/ None,
+        preset,
+        crate::app_event::FullAccessConfirmationContext::ApprovalPreset {
+            return_to_permissions: true,
+        },
     );
     let size = Size::new(/*width*/ 120, /*height*/ 20);
     let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
