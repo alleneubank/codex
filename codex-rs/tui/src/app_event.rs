@@ -1729,12 +1729,12 @@ pub(crate) enum AppEvent {
     /// Open the confirmation prompt before enabling full access mode.
     OpenFullAccessConfirmation {
         preset: ApprovalPreset,
-        return_to_permissions: bool,
-        profile_selection: Option<PermissionProfileSelection>,
+        context: FullAccessConfirmationContext,
     },
 
     /// Apply a permission shortcut only while its originating thread is displayed.
     ApplyPermissionShortcut {
+        backend: Option<BackendId>,
         thread_id: ThreadId,
         selection: PermissionProfileSelection,
     },
@@ -2135,6 +2135,42 @@ pub(crate) struct PermissionProfileSelection {
     pub approval_policy: Option<AskForApproval>,
     pub approvals_reviewer: Option<ApprovalsReviewer>,
     pub display_label: String,
+}
+
+impl PermissionProfileSelection {
+    pub(crate) fn matches_thread_settings(
+        &self,
+        settings: &codex_app_server_protocol::ThreadSettings,
+    ) -> bool {
+        settings
+            .active_permission_profile
+            .as_ref()
+            .is_some_and(|active| active.id == self.profile_id)
+            && self
+                .approval_policy
+                .is_none_or(|policy| settings.approval_policy == policy)
+            && self
+                .approvals_reviewer
+                .is_none_or(|reviewer| settings.approvals_reviewer.to_core() == reviewer)
+    }
+}
+
+/// Authority-preserving continuation to run after the Full Access warning is accepted.
+#[derive(Debug, Clone)]
+pub(crate) enum FullAccessConfirmationContext {
+    /// Apply the legacy preset directly, then return to the originating picker on cancellation.
+    ApprovalPreset { return_to_permissions: bool },
+    /// Resolve and apply a named profile, then return to the originating picker on cancellation.
+    ProfileSelection {
+        return_to_permissions: bool,
+        selection: PermissionProfileSelection,
+    },
+    /// Apply a session-only shortcut to the thread that originated it.
+    PermissionShortcut {
+        backend: Option<BackendId>,
+        thread_id: ThreadId,
+        selection: PermissionProfileSelection,
+    },
 }
 
 /// The exit strategy requested by the UI layer.

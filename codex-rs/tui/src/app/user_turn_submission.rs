@@ -220,6 +220,7 @@ fn turn_start_settings(app: &App, thread_id: ThreadId, op: &AppCommand) -> TurnS
                 .overview
                 .requested_permission_profiles
                 .get(&thread_id)
+                .map(super::config_persistence::PermissionSelectionIntent::selection)
         });
     let selected_active =
         selected_profile.map(|profile| ActivePermissionProfile::new(profile.profile_id.clone()));
@@ -245,6 +246,7 @@ fn turn_start_settings(app: &App, thread_id: ThreadId, op: &AppCommand) -> TurnS
         .as_ref()
         .filter(|profile| {
             profile.turn_override == RuntimePermissionProfileTurnOverride::LegacySandbox
+                && profile.matches_config(config)
         });
     let permissions_override = App::turn_permissions_override_from_config(
         config,
