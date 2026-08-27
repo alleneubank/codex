@@ -4136,6 +4136,49 @@ impl App {
                 self.chat_widget
                     .submit_user_message_with_mode(text, collaboration_mode);
             }
+            AppEvent::OpenPlanImplementationPrompt {
+                backend,
+                thread_id,
+                turn_id,
+                attention_id,
+            } => {
+                if backend.is_some_and(|backend| backend != app_server.backend_id())
+                    || !self.chat_widget.plan_attention_is_current(thread_id, &turn_id)
+                {
+                    return Ok(AppRunControl::Continue);
+                }
+                let attention = match app_server
+                    .thread_user_attention_start(thread_id, turn_id, attention_id.clone())
+                    .await
+                {
+                    Ok(()) => Some((thread_id, attention_id)),
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to start plan implementation attention");
+                        self.chat_widget.show_plan_attention_start_warning();
+                        None
+                    }
+                };
+                self.chat_widget.open_plan_implementation_prompt(attention);
+            }
+            AppEvent::CompletePlanImplementationAttention {
+                backend,
+                thread_id,
+                attention_id,
+            } => {
+                if backend.is_some_and(|backend| backend != app_server.backend_id()) {
+                    return Ok(AppRunControl::Continue);
+                }
+                if let Err(error) = app_server
+                    .thread_user_attention_complete(thread_id, attention_id)
+                    .await
+                {
+                    tracing::warn!(%error, "failed to complete plan implementation attention");
+                    self.chat_widget.add_to_history(history_cell::new_visible_warning_event(
+                        "Could not signal that the plan decision was dismissed.".to_string(),
+                    ));
+                    self.chat_widget.request_redraw();
+                }
+            }
             AppEvent::ManageSkillsClosed => {
                 self.chat_widget.handle_manage_skills_closed();
             }
