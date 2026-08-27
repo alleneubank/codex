@@ -1682,7 +1682,7 @@ impl App {
                 if let crate::app_event::FullAccessConfirmationContext::PermissionShortcut { backend, thread_id, .. } = &context
                     && self.permission_shortcut_owner(app_server, *backend, *thread_id).is_none()
                 {
-                    return Ok(AppRunControl::Continue);
+                    return Ok(Dispatch::Done(AppRunControl::Continue));
                 }
                 self.chat_widget.open_full_access_confirmation(
                     preset,
@@ -2501,6 +2501,8 @@ impl App {
             | AppEvent::SyntaxThemeSelected { .. }
             | AppEvent::KeymapCaptured { .. }
             | AppEvent::KeymapCleared { .. }
+            | AppEvent::OpenPlanImplementationPrompt { .. }
+            | AppEvent::CompletePlanImplementationAttention { .. }
             | AppEvent::YearRecap(..) => {
                 return Ok(Dispatch::Legacy(Box::new(LegacyEvent {
                     event,

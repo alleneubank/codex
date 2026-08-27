@@ -1594,7 +1594,7 @@ async fn build_skills_and_plugins(
     mentioned_plugins: &[crate::plugins::PluginCapabilitySummary],
     cancellation_token: &CancellationToken,
 ) -> Option<(Vec<ResponseItem>, HashSet<String>)> {
-    let turn_context = step_context.turn.as_ref();
+    let turn_context = &step_context.turn;
     // Do not interpret mentions in untrusted input as requests to load skills or plugins.
     if sess.isolation == SessionIsolation::Explicit
         || crate::guardian::is_basic_session_source(&turn_context.session_source)
