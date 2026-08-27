@@ -39,8 +39,15 @@ async fn guardian_retains_an_accepted_answer_when_the_tool_is_cancelled() -> any
         "questions": [{"id": "publish", "header": "Release", "question": "May I publish?"}],
         "isBlocking": true,
     }))?;
-    let mut request =
-        Box::pin(session.prompt_user(&turn, "ask".into(), args, /*verify*/ true, /*permission_observer*/ None));
+    let session = Arc::new(session);
+    let turn = Arc::new(turn);
+    let mut request = Box::pin(session.prompt_user(
+        &turn,
+        "ask".into(),
+        args,
+        /*verify*/ true,
+        /*permission_observer*/ None,
+    ));
     tokio::select! {
         _ = &mut request => panic!("tool completed before the answer"),
         event = events.recv() => assert!(matches!(event.unwrap().msg, EventMsg::RequestUserInput(_))),

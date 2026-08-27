@@ -500,7 +500,7 @@ async fn handle_approved_mcp_tool_call(
     observe_server_result: impl FnOnce(&PreparedMcpCall, &CallToolResult),
     approval_application: McpToolApprovalApplication,
 ) -> Result<CompletedMcpToolCall, FunctionCallError> {
-    let turn_context = step_context.turn.as_ref();
+    let turn_context = &step_context.turn;
     let server = invocation.server.clone();
     let tool_name = invocation.tool.clone();
     let arguments_value = invocation.arguments.clone();
@@ -960,7 +960,7 @@ fn truncate_str_to_char_boundary(value: &str, max_chars: usize) -> &str {
 
 async fn maybe_request_codex_apps_auth_elicitation(
     sess: &Arc<Session>,
-    turn_context: &TurnContext,
+    turn_context: &Arc<TurnContext>,
     approval_policy: AskForApproval,
     call_id: &str,
     server: &str,
@@ -1924,8 +1924,8 @@ async fn maybe_request_mcp_tool_approval(
 }
 
 pub(crate) async fn request_mcp_tool_user_approval(
-    sess: &Session,
-    turn_context: &TurnContext,
+    sess: &Arc<Session>,
+    turn_context: &Arc<TurnContext>,
     call_id: &str,
     action: &ApprovalAction,
     allow_conversation_grant: bool,
@@ -2089,7 +2089,7 @@ pub(crate) async fn request_mcp_tool_user_approval(
             auto_resolution_ms: None,
         };
         let response = sess
-            .prompt_user(turn_context, call_id.to_string(), args, /*verify*/ false, permission_observer)
+            .request_user_input(turn_context, call_id.to_string(), args, permission_observer)
             .await;
         let cancellation_reason = response
             .as_ref()
