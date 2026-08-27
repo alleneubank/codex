@@ -80,7 +80,13 @@ impl RequestUserInputHandler {
         // Retain answers even while an older checkpoint needs compatibility review.
         let verify = turn.config.features.enabled(Feature::GuardianApproval);
         let response = session
-            .prompt_user(turn.as_ref(), call_id.into(), args, verify)
+            .prompt_user(
+                &turn,
+                call_id.into(),
+                args,
+                verify,
+                /*permission_observer*/ None,
+            )
             .await
             .ok_or_else(|| {
                 FunctionCallError::RespondToModel(format!(
