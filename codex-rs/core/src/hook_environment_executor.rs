@@ -59,6 +59,24 @@ pub(crate) fn with_tool_environment_hooks(
     target_environments: &[&str],
     tool_cwd: Option<&PathUri>,
 ) -> Hooks {
+    attach_environment_hooks(
+        &session.hooks(),
+        session,
+        turn,
+        environments,
+        target_environments,
+        tool_cwd,
+    )
+}
+
+pub(crate) fn attach_environment_hooks(
+    hooks: &Hooks,
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    environments: &TurnEnvironmentSnapshot,
+    target_environments: &[&str],
+    tool_cwd: Option<&PathUri>,
+) -> Hooks {
     let mut sources = environment_hook_sources(environments, target_environments);
     if let ([environment_id], Some(cwd)) = (target_environments, tool_cwd)
         && let Some(source) = sources
@@ -67,7 +85,7 @@ pub(crate) fn with_tool_environment_hooks(
     {
         source.tool_cwd = Some(cwd.clone());
     }
-    session.hooks().with_environment_hooks(
+    hooks.with_environment_hooks(
         sources,
         Arc::new(EnvironmentCommandExecutor {
             environments: environments.clone(),

@@ -1947,6 +1947,19 @@ pub(crate) enum AppEvent {
         collaboration_mode: CollaborationModeMask,
     },
 
+    OpenPlanImplementationPrompt {
+        backend: Option<BackendId>,
+        thread_id: ThreadId,
+        turn_id: String,
+        attention_id: String,
+    },
+
+    CompletePlanImplementationAttention {
+        backend: Option<BackendId>,
+        thread_id: ThreadId,
+        attention_id: String,
+    },
+
     /// Open the approval popup.
     FullScreenApprovalRequest(ApprovalRequest),
 

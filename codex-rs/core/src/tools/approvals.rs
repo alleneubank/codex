@@ -827,7 +827,6 @@ impl Session {
         ctx: &ApprovalContext,
         command_approval: Option<&mut CommandApproval>,
     ) -> ApprovalResolution {
-        let permission_request_run_id = permission_request_run_id(action, ctx);
         let decision = match action {
             ApprovalAction::ExecCommand {
                 environment_id,
@@ -958,7 +957,6 @@ impl Session {
                     self.observe_permission_request_user_wait(
                         action,
                         ctx,
-                        &permission_request_run_id,
                         self.request_patch_approval(
                             ctx.review_context.turn(),
                             ctx.call_id.clone(),
@@ -977,7 +975,6 @@ impl Session {
                             self.observe_permission_request_user_wait(
                                 action,
                                 ctx,
-                                &permission_request_run_id,
                                 self.request_patch_approval(
                                     ctx.review_context.turn(),
                                     ctx.call_id.clone(),
@@ -1044,17 +1041,11 @@ impl Session {
         self: &Arc<Self>,
         action: &ApprovalAction,
         ctx: &ApprovalContext,
-        permission_request_run_id: &str,
         wait: impl Future<Output = T>,
     ) -> T {
-        run_permission_request_observer_hooks(
-            self,
-            &ctx.review_context,
-            permission_request_run_id,
-            action.permission_request_payload(),
-            action.hook_environment_id(),
-        )
-        .await;
+        PermissionRequestObserver::new(action, ctx)
+            .dispatch(self)
+            .await;
         wait.await
     }
 }

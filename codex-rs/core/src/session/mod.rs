@@ -3936,13 +3936,20 @@ impl Session {
     }
 
     pub(crate) async fn request_user_input(
-        &self,
-        turn_context: &TurnContext,
+        self: &Arc<Self>,
+        turn_context: &Arc<TurnContext>,
         call_id: String,
         args: RequestUserInputArgs,
+        permission_observer: Option<crate::tools::PermissionRequestObserver>,
     ) -> Option<RequestUserInputResponse> {
-        self.prompt_user(turn_context, call_id, args, /*verify*/ false, /*permission_observer*/ None)
-            .await
+        self.prompt_user(
+            turn_context,
+            call_id,
+            args,
+            /*verify*/ false,
+            permission_observer,
+        )
+        .await
     }
 
     #[expect(
@@ -3950,8 +3957,8 @@ impl Session {
         reason = "active turn checks and turn state updates must remain atomic"
     )]
     pub(crate) async fn prompt_user(
-        &self,
-        turn_context: &TurnContext,
+        self: &Arc<Self>,
+        turn_context: &Arc<TurnContext>,
         call_id: String,
         args: RequestUserInputArgs,
         verify: bool,
@@ -4000,9 +4007,18 @@ impl Session {
         if let Some(observer) = permission_observer {
             observer.dispatch(self).await;
         }
-        let mut accepted = rx_response.await.ok()?;
+        let notification = crate::hook_runtime::begin_notification_lifecycle(
+            self,
+            turn_context,
+            codex_hooks::NotificationType::UserInputRequest,
+            codex_hooks::NotificationType::UserInputComplete,
+        )
+        .await;
+        let response = rx_response.await;
         drop(user_wait);
         drop(elicitation);
+        notification.complete().await;
+        let mut accepted = response.ok()?;
         if let Some(recording) = accepted.recording.take() {
             let _ = recording.await;
         } else if let Some(event) = accepted.verified_answer(verify_on_return) {

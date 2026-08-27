@@ -81,6 +81,7 @@ fn engine(event: HookEventName, handlers: Vec<Value>, output: McpResult) -> Clau
 
 async fn run(engine: &ClaudeHooksEngine, event: HookEventName) -> (bool, Vec<HookCompletedEvent>) {
     match event {
+        HookEventName::Notification => unreachable!("notification hooks are observers"),
         HookEventName::PreToolUse => {
             let outcome = engine
                 .run_pre_tool_use(PreToolUseRequest {
