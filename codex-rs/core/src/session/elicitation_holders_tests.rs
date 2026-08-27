@@ -110,6 +110,7 @@ async fn command_approval_holds_an_elicitation_until_response(capture: bool, pro
                     /*available_decisions*/ None,
                     /*command_environment*/ None,
                     Some(&mut command),
+                    /*permission_observer*/ None,
                 )
                 .await
         }
@@ -260,13 +261,14 @@ async fn request_user_input_holds_an_elicitation_until_response(
         async move {
             session
                 .request_user_input(
-                    turn_context.as_ref(),
+                    &turn_context,
                     "call-1".to_string(),
                     RequestUserInputArgs {
                         questions: Vec::new(),
                         is_blocking: blocking,
                         auto_resolution_ms: None,
                     },
+                    None,
                 )
                 .await
         }
@@ -359,6 +361,7 @@ async fn withdrawing_a_question_closes_only_its_callback() {
                 is_blocking: true,
                 auto_resolution_ms: None,
             },
+            /*permission_observer*/ None,
         )
     };
     let mut first = Box::pin(ask());

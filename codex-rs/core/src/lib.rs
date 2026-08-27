@@ -69,6 +69,7 @@ pub use codex_thread::ThreadConfigSnapshot;
 pub use codex_thread::ThreadEnvironmentView;
 pub use codex_thread::ThreadViewSettings;
 pub use codex_thread::TurnAdmissionState;
+pub use codex_thread::UserAttentionLifecycle;
 pub use guardian::GuardianInferenceContext;
 pub use guardian::ScoreAuthorization as GuardianScoreAuthorization;
 pub use guardian::guardian_policy_model;
