@@ -13,7 +13,10 @@ target="$1"
 repo_root="${GITHUB_WORKSPACE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 runner_temp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 github_env="${GITHUB_ENV:-${runner_temp}/codex-rusty-v8.env}"
-version="$(python3 "${repo_root}/.github/scripts/rusty_v8_bazel.py" resolved-v8-crate-version)"
+# shellcheck source=.github/scripts/fork-python.sh
+source "${repo_root}/.github/scripts/fork-python.sh"
+python_bin="$(fork_python_bin)"
+version="$("${python_bin}" "${repo_root}/.github/scripts/rusty_v8_bazel.py" resolved-v8-crate-version)"
 release_tag="rusty-v8-v${version}"
 base_url="https://github.com/openai/codex/releases/download/${release_tag}"
 binding_dir="${runner_temp%/}/rusty_v8/${release_tag}/${target}"
@@ -67,14 +70,16 @@ mkdir -p "${binding_dir}"
 if verify_binding_inputs >/dev/null 2>&1; then
   echo "Using cached ${release_tag} inputs for ${target}"
 else
-  curl -fsSL "${base_url}/${checksums_name}" -o "${binding_dir}/${checksums_name}"
+  # A fresh query avoids cached redirects with expired signatures.
+  query="cache_bust=$(date +%s)"
+  curl -fsSL "${base_url}/${checksums_name}?${query}" -o "${binding_dir}/${checksums_name}"
   verify_trusted_manifest
   if [[ "$(wc -l <"${binding_dir}/${checksums_name}" | tr -d ' ')" != "2" ]]; then
     echo "Expected exactly two checksums in ${checksums_name}" >&2
     exit 1
   fi
-  curl -fsSL "${base_url}/${archive_name}" -o "${binding_dir}/${archive_name}"
-  curl -fsSL "${base_url}/${binding_name}" -o "${binding_dir}/${binding_name}"
+  curl -fsSL "${base_url}/${archive_name}?${query}" -o "${binding_dir}/${archive_name}"
+  curl -fsSL "${base_url}/${binding_name}?${query}" -o "${binding_dir}/${binding_name}"
   verify_binding_inputs
 fi
 {
