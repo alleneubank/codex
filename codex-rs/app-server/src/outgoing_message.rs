@@ -151,6 +151,7 @@ pub(crate) enum NotificationTarget {
 /// Sends messages to the client and manages request callbacks.
 pub(crate) struct OutgoingMessageSender {
     verification_auth: OnceLock<Arc<codex_login::AuthManager>>,
+    attention_feed: Option<crate::sox_attention::Feed>,
     verification_connections: Mutex<HashSet<ConnectionId>>,
     human_approval_connections: Mutex<HashSet<ConnectionId>>,
     replay_connections: Mutex<HashMap<ConnectionId, Arc<ReplayConnection>>>,
@@ -214,6 +215,12 @@ pub(crate) struct ThreadScopedOutgoingMessageSender {
     thread_id: ThreadId,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CancellationPublication {
+    TurnBoundary,
+    Unavailable,
+}
+
 struct PendingCallbackEntry {
     human_approval_recipients: HashSet<ConnectionId>,
     verification_owner: Option<ConnectionId>,
@@ -272,6 +279,15 @@ impl ThreadScopedOutgoingMessageSender {
     }
 
     pub(crate) async fn send_server_notification(&self, notification: ServerNotification) {
+        if let Some(feed) = &self.outgoing.attention_feed
+            && matches!(
+                &notification,
+                ServerNotification::TurnStarted(_) | ServerNotification::TurnCompleted(_)
+            )
+        {
+            let requests = self.outgoing.request_id_to_callback.lock().await;
+            feed.observe_turn(&notification, requests.values().map(|entry| &entry.request));
+        }
         self.outgoing
             .analytics_events_client
             .track_notification(&notification);
@@ -309,7 +325,7 @@ impl ThreadScopedOutgoingMessageSender {
 
     pub(crate) async fn abort_pending_server_requests(&self) {
         self.outgoing
-            .cancel_requests_for_thread(
+            .cancel_thread_requests(
                 self.thread_id,
                 Some({
                     let mut error = internal_error(
@@ -320,6 +336,7 @@ impl ThreadScopedOutgoingMessageSender {
                     }));
                     error
                 }),
+                CancellationPublication::TurnBoundary,
             )
             .await
     }
@@ -339,6 +356,7 @@ impl OutgoingMessageSender {
     ) -> Self {
         Self {
             verification_auth: OnceLock::new(),
+            attention_feed: None,
             verification_connections: Mutex::new(HashSet::new()),
             human_approval_connections: Mutex::new(HashSet::new()),
             replay_connections: Mutex::new(HashMap::new()),
@@ -348,6 +366,29 @@ impl OutgoingMessageSender {
             request_id_to_callback: Mutex::new(HashMap::new()),
             request_contexts: Mutex::new(HashMap::new()),
             analytics_events_client,
+        }
+    }
+
+    pub(crate) fn with_attention_feed(mut self, adapter: crate::sox_attention::Adapter) -> Self {
+        self.attention_feed = crate::sox_attention::Feed::from_env(adapter);
+        self
+    }
+
+    pub(crate) fn claim_attention_connection(&self, connection: ConnectionId) {
+        if let Some(feed) = &self.attention_feed {
+            feed.claim_connection(connection);
+        }
+    }
+
+    pub(crate) async fn select_attention_primary(&self, thread_id: Option<ThreadId>, idle: bool) {
+        if let Some(feed) = &self.attention_feed {
+            let requests = self.request_id_to_callback.lock().await;
+            let has_pending = thread_id.is_some()
+                && requests
+                    .values()
+                    .any(|request| request.thread_id == thread_id);
+            let session = thread_id.map(|thread| thread.to_string());
+            feed.select_tui_primary(session.as_deref(), idle && !has_pending);
         }
     }
 
@@ -583,6 +624,12 @@ impl OutgoingMessageSender {
                     _diagnostics_guard: PENDING_SERVER_REQUESTS.track(),
                 },
             );
+            if let Some(feed) = &self.attention_feed {
+                feed.observe_open(
+                    &request,
+                    request_id_to_callback.values().map(|entry| &entry.request),
+                );
+            }
         }
         // Disconnect may finish its callback cleanup before registration acquires the lock.
         // Recheck afterward so that ordering cannot leave an orphaned verification callback.
@@ -635,7 +682,15 @@ impl OutgoingMessageSender {
         if let Err(err) = send_result {
             warn!("failed to send request {outgoing_message_id:?} to client: {err:?}");
             let mut request_id_to_callback = self.request_id_to_callback.lock().await;
-            request_id_to_callback.remove(&outgoing_message_id);
+            if let Some(entry) = request_id_to_callback.remove(&outgoing_message_id)
+                && let Some(feed) = &self.attention_feed
+            {
+                feed.observe_close(
+                    &entry.request,
+                    request_id_to_callback.values().map(|entry| &entry.request),
+                    None,
+                );
+            }
         }
         (outgoing_message_id, rx_approve)
     }
@@ -718,7 +773,9 @@ impl OutgoingMessageSender {
         id: RequestId,
         result: Result,
     ) {
-        let entry = self.take_connection_callback(connection_id, &id).await;
+        let entry = self
+            .take_connection_callback(connection_id, &id, Some(&result))
+            .await;
 
         match entry {
             Some((id, entry)) => {
@@ -748,7 +805,9 @@ impl OutgoingMessageSender {
         id: RequestId,
         error: JSONRPCErrorError,
     ) {
-        let entry = self.take_connection_callback(connection_id, &id).await;
+        let entry = self
+            .take_connection_callback(connection_id, &id, None)
+            .await;
 
         match entry {
             Some((id, entry)) => {
@@ -803,13 +862,24 @@ impl OutgoingMessageSender {
         id: &RequestId,
     ) -> Option<(RequestId, PendingCallbackEntry)> {
         let mut request_id_to_callback = self.request_id_to_callback.lock().await;
-        request_id_to_callback.remove_entry(id)
+        let entry = request_id_to_callback.remove_entry(id);
+        if let Some((_, entry)) = &entry
+            && let Some(feed) = &self.attention_feed
+        {
+            feed.observe_close(
+                &entry.request,
+                request_id_to_callback.values().map(|entry| &entry.request),
+                None,
+            );
+        }
+        entry
     }
 
     async fn take_connection_callback(
         &self,
         connection_id: ConnectionId,
         id: &RequestId,
+        result: Option<&Result>,
     ) -> Option<(RequestId, PendingCallbackEntry)> {
         let human_approval = self
             .human_approval_connections
@@ -834,7 +904,17 @@ impl OutgoingMessageSender {
                 return None;
             }
         }
-        callbacks.remove_entry(id)
+        let entry = callbacks.remove_entry(id);
+        if let Some((_, entry)) = &entry
+            && let Some(feed) = &self.attention_feed
+        {
+            feed.observe_close(
+                &entry.request,
+                callbacks.values().map(|entry| &entry.request),
+                result,
+            );
+        }
+        entry
     }
 
     pub(crate) async fn pending_requests_for_thread(
@@ -858,6 +938,16 @@ impl OutgoingMessageSender {
         thread_id: ThreadId,
         error: Option<JSONRPCErrorError>,
     ) {
+        self.cancel_thread_requests(thread_id, error, CancellationPublication::Unavailable)
+            .await;
+    }
+
+    async fn cancel_thread_requests(
+        &self,
+        thread_id: ThreadId,
+        error: Option<JSONRPCErrorError>,
+        publication: CancellationPublication,
+    ) {
         let entries = {
             let mut request_id_to_callback = self.request_id_to_callback.lock().await;
             let request_ids = request_id_to_callback
@@ -872,6 +962,11 @@ impl OutgoingMessageSender {
                 if let Some(entry) = request_id_to_callback.remove(&request_id) {
                     entries.push(entry);
                 }
+            }
+            if publication == CancellationPublication::Unavailable
+                && let Some(feed) = &self.attention_feed
+            {
+                feed.cancel_thread(&thread_id.to_string());
             }
             entries
         };
@@ -962,6 +1057,9 @@ impl OutgoingMessageSender {
         thread_originator: Option<String>,
     ) {
         let connection_id = request_id.connection_id;
+        if let Some(feed) = &self.attention_feed {
+            feed.register(connection_id, &response);
+        }
         let request_id_for_analytics = request_id.request_id.clone();
         match thread_originator {
             Some(thread_originator) => {
