@@ -229,6 +229,10 @@ enum InProcessClientMessage {
         request_id: RequestId,
         error: JSONRPCErrorError,
     },
+    SelectAttentionPrimary {
+        thread_id: Option<ThreadId>,
+        presented: oneshot::Sender<()>,
+    },
     Shutdown {
         done_tx: oneshot::Sender<()>,
     },
@@ -312,6 +316,18 @@ impl InProcessClientSender {
                 format!("in-process request response channel closed: {err}"),
             )
         })
+    }
+
+    /// Selects the thread the embedded terminal presents as primary.
+    pub async fn select_attention_primary(&self, thread_id: Option<ThreadId>) -> IoResult<()> {
+        let (presented, acknowledgement) = oneshot::channel();
+        self.try_send_client_message(InProcessClientMessage::SelectAttentionPrimary {
+            thread_id,
+            presented,
+        })?;
+        acknowledgement
+            .await
+            .map_err(|_| IoError::from(ErrorKind::BrokenPipe))
     }
 
     pub fn notify(&self, notification: ClientNotification) -> IoResult<()> {
@@ -587,10 +603,12 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
         let analytics_events_flush_client = analytics_events_client.clone();
         // A client can be waiting for process/kill while nobody is polling next_event.
         let (process_reply_tx, mut process_reply_rx) = mpsc::channel(channel_capacity);
-        let outgoing_message_sender = Arc::new(
-            OutgoingMessageSender::new(outgoing_tx, analytics_events_client.clone())
-                .with_process_reply_sender(process_reply_tx),
-        );
+        let mut outgoing = OutgoingMessageSender::new(outgoing_tx, analytics_events_client.clone())
+            .with_process_reply_sender(process_reply_tx);
+        if args.session_source == SessionSource::Cli {
+            outgoing = outgoing.with_attention_feed(crate::sox_attention::Adapter::CodexTui);
+        }
+        let outgoing_message_sender = Arc::new(outgoing);
 
         let log_write_warning = crate::log_write_warning::LogWriteWarningReporter::new(
             args.feedback.clone(),
@@ -623,6 +641,7 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
         ));
 
         let processor_outgoing = Arc::clone(&outgoing_message_sender);
+        let attention_thread_manager = Arc::clone(&thread_manager);
         let (processor_tx, mut processor_rx) = mpsc::channel::<ProcessorCommand>(channel_capacity);
         let mut processor_handle = tokio::spawn(async move {
             let (startup_warnings_tx, mut startup_warnings_rx) = mpsc::unbounded_channel();
@@ -786,6 +805,21 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
                             outgoing_message_sender
                                 .notify_client_error(IN_PROCESS_CONNECTION_ID, request_id, error)
                                 .await;
+                        }
+                        Some(InProcessClientMessage::SelectAttentionPrimary { thread_id, presented }) => {
+                            let mut idle = false;
+                            if let Some(thread_id) = thread_id
+                                && let Some(manager) = attention_thread_manager.get().and_then(Weak::upgrade)
+                                && let Ok(thread) = manager.get_thread(thread_id).await
+                            {
+                                idle = !matches!(
+                                    thread.agent_status().await,
+                                    codex_protocol::protocol::AgentStatus::Running
+                                        | codex_protocol::protocol::AgentStatus::Shutdown
+                                );
+                            }
+                            outgoing_message_sender.select_attention_primary(thread_id, idle).await;
+                            let _ = presented.send(());
                         }
                         Some(InProcessClientMessage::Shutdown { done_tx }) => {
                             shutdown_ack = Some(done_tx);

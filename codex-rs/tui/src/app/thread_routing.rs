@@ -1772,6 +1772,9 @@ impl App {
         if self.primary_thread_id != Some(thread_id) {
             self.recap.reset_for_new_thread(Instant::now());
         }
+        self.backend_registry
+            .select_attention_primary(thread_id)
+            .await;
         self.primary_thread_id = Some(thread_id);
         if self.local_settings.workspace_enabled(&self.config)
             && matches!(

@@ -107,6 +107,7 @@ mod codex_home_metrics;
 mod command_exec;
 mod config_layer;
 mod plugin_mcp_launch;
+mod sox_attention;
 mod startup_config;
 pub use startup_config::StartupConfigArgs;
 pub use startup_config::print_startup_config;
@@ -728,10 +729,11 @@ pub async fn run_main_with_transport_options(
         &config,
         runtime_auth_slot.clone(),
     );
-    let outgoing_message_sender = Arc::new(OutgoingMessageSender::new(
-        outgoing_tx,
-        analytics_events_client.clone(),
-    ));
+    let mut outgoing = OutgoingMessageSender::new(outgoing_tx, analytics_events_client.clone());
+    if matches!(&transport, AppServerTransport::Stdio) {
+        outgoing = outgoing.with_attention_feed(crate::sox_attention::Adapter::CodexAppServer);
+    }
+    let outgoing_message_sender = Arc::new(outgoing);
     let feedback = CodexFeedback::new();
 
     // Install a simple subscriber so `tracing` output is visible. Users can
@@ -1191,6 +1193,9 @@ pub async fn run_main_with_transport_options(
                                 writer,
                                 disconnect_sender,
                             } => {
+                                if origin == ConnectionOrigin::Stdio {
+                                    initialize_notification_sender.claim_attention_connection(connection_id);
+                                }
                                 let session = Arc::new(ConnectionSessionState::with_auth(origin, auth));
                                 let outbound = OutboundConnectionState::new(
                                     writer,
