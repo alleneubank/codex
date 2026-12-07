@@ -1805,6 +1805,9 @@ impl App {
             .overview
             .requested_permission_profiles
             .remove(&thread_id);
+        self.backend_registry
+            .select_attention_primary(thread_id)
+            .await;
         let key = self.bind_task_root(thread_id);
         if self.local_settings.workspace_enabled(&self.config)
             && matches!(
