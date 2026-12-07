@@ -16,7 +16,7 @@ use super::Snapshot;
 use super::Transition;
 
 const VERSION: u8 = 7;
-const FEED: u8 = 44;
+const FEED: u8 = 45;
 const FRAME_LIMIT: usize = 16 * 1024;
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const IO_LIMIT: Duration = Duration::from_millis(700);
