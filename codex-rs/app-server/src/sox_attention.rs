@@ -2,6 +2,7 @@
 //! The request table orders open, close, and turn observations before fan-out.
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::sync::OnceLock;
 
 use codex_app_server_protocol::ClientResponsePayload;
@@ -167,8 +168,22 @@ impl Feed {
         }
     }
 
+    fn lock_main(&self) -> Option<MutexGuard<'_, MainState>> {
+        match self.main.lock() {
+            Ok(main) => Some(main),
+            Err(poisoned) => {
+                // Dropping the publisher ends the stream and lets the broker
+                // retain the last projection it proved.
+                *poisoned.into_inner() = MainState::Unavailable;
+                None
+            }
+        }
+    }
+
     fn select_main(&self, session: Option<&str>, idle: bool) {
-        let mut main = self.main.lock().expect("attention owner");
+        let Some(mut main) = self.lock_main() else {
+            return;
+        };
         match &mut *main {
             MainState::Managed(current) if session == Some(current.session.as_str()) => return,
             MainState::Managed(current) => {
@@ -231,7 +246,9 @@ impl Feed {
             }
             _ => return,
         };
-        let mut guard = self.main.lock().expect("attention owner");
+        let Some(mut guard) = self.lock_main() else {
+            return;
+        };
         let MainState::Managed(main) = &mut *guard else {
             return;
         };
@@ -280,7 +297,9 @@ impl Feed {
     }
 
     pub(crate) fn cancel_thread(&self, session: &str) {
-        let mut guard = self.main.lock().expect("attention owner");
+        let Some(mut guard) = self.lock_main() else {
+            return;
+        };
         if let MainState::Managed(main) = &mut *guard
             && main.session == session
         {
@@ -319,7 +338,9 @@ impl Feed {
         let Some((session, turn, _)) = request_info(request) else {
             return;
         };
-        let mut guard = self.main.lock().expect("attention owner");
+        let Some(mut guard) = self.lock_main() else {
+            return;
+        };
         let MainState::Managed(main) = &mut *guard else {
             return;
         };
@@ -349,14 +370,14 @@ impl Main {
     }
 
     fn update(&mut self, complete: bool, event: Option<Transition>) {
-        self.state.snapshot.seq = self
-            .state
-            .snapshot
-            .seq
-            .checked_add(1)
-            .expect("attention revision");
-        self.state.complete = complete;
-        self.state.event = event;
+        if let Some(seq) = self.state.snapshot.seq.checked_add(1) {
+            self.state.snapshot.seq = seq;
+            self.state.complete = complete;
+            self.state.event = event;
+        } else {
+            self.state.complete = false;
+            self.state.event = None;
+        }
         self.sender.send_replace(self.state.clone());
     }
 }
@@ -482,11 +503,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn late_completion_keeps_the_newer_turn_and_its_pending_question() {
+    fn feed_at(seq: u64) -> (Feed, watch::Receiver<Publication>) {
         let state = Publication {
             snapshot: Snapshot {
-                seq: 1,
+                seq,
                 turn_id: Some("previous".to_owned()),
                 phase: Phase::Working,
                 waits: Vec::new(),
@@ -508,6 +528,44 @@ mod tests {
                 sender,
             })),
         };
+        (feed, receiver)
+    }
+
+    #[test]
+    fn poisoned_owner_withdraws_publication() {
+        let (feed, receiver) = feed_at(1);
+        let result = std::panic::catch_unwind(|| {
+            let Ok(_guard) = feed.main.lock() else {
+                return;
+            };
+            panic!("simulate failure while updating the native projection");
+        });
+        assert!(result.is_err());
+
+        feed.cancel_thread("main");
+
+        assert!(receiver.has_changed().is_err());
+    }
+
+    #[test]
+    fn exhausted_revision_withdraws_completeness() {
+        let (feed, receiver) = feed_at(u64::MAX);
+        let started = ServerNotification::TurnStarted(TurnStartedNotification {
+            thread_id: "main".to_owned(),
+            turn: turn("current", TurnStatus::InProgress),
+        });
+
+        feed.observe_turn(&started, std::iter::empty());
+
+        let publication = receiver.borrow();
+        assert!(!publication.complete);
+        assert_eq!(publication.snapshot.seq, u64::MAX);
+        assert!(publication.event.is_none());
+    }
+
+    #[test]
+    fn late_completion_keeps_the_newer_turn_and_its_pending_question() {
+        let (feed, receiver) = feed_at(1);
         let question = ServerRequest::ToolRequestUserInput {
             request_id: RequestId::Integer(17),
             params: ToolRequestUserInputParams {
