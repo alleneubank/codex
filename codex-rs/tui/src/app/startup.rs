@@ -1326,7 +1326,7 @@ See the Codex keymap documentation for supported actions and examples."
             match startup_draft
                 .run_until(
                     tui,
-                    app.enqueue_primary_thread_session(started.session, started.turns),
+                    app.enqueue_started_primary_thread(app_server.backend_id(), started),
                 )
                 .await
             {

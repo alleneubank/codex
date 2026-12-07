@@ -1383,7 +1383,7 @@ impl App {
                             started.session.approval_policy,
                         )?;
                 }
-                self.enqueue_primary_thread_session(started.session, started.turns)
+                self.enqueue_started_primary_thread(app_server.backend_id(), started)
                     .await?;
                 if let Some(error) = startup_losses.remove(&(app_server.backend_id(), thread_id)) {
                     self.chat_widget
