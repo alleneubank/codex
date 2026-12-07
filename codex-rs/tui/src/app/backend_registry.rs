@@ -81,6 +81,16 @@ impl BackendRegistry {
         Platform::from_platform_os(handle.platform_os()).path_convention()
     }
 
+    pub(super) async fn select_attention_primary(&self, thread: ThreadId) {
+        let owner = self.owner(thread);
+        for (&backend, handle) in &self.connections {
+            let selected = (owner == Some(backend)).then_some(thread);
+            if let Err(error) = handle.select_attention_primary(selected).await {
+                tracing::debug!(%error, "could not update embedded attention primary");
+            }
+        }
+    }
+
     pub(super) fn request_handle(&self, owner: BackendId) -> Option<AppServerRequestHandle> {
         self.connections.get(&owner).cloned()
     }

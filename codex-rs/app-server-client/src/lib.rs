@@ -236,6 +236,10 @@ enum ClientCommand {
         error: JSONRPCErrorError,
         response_tx: oneshot::Sender<IoResult<()>>,
     },
+    SelectAttentionPrimary {
+        thread_id: Option<ThreadId>,
+        response_tx: oneshot::Sender<IoResult<()>>,
+    },
     Shutdown {
         response_tx: oneshot::Sender<IoResult<()>>,
     },
@@ -273,6 +277,25 @@ pub enum AppServerRequestHandle {
 }
 
 impl AppServerRequestHandle {
+    /// Supplies the embedded owner context without sending a public app-server RPC.
+    pub async fn select_attention_primary(&self, thread_id: Option<ThreadId>) -> IoResult<()> {
+        let Self::InProcess(client) = self else {
+            return Ok(());
+        };
+        let (response_tx, response_rx) = oneshot::channel();
+        client
+            .command_tx
+            .send(ClientCommand::SelectAttentionPrimary {
+                thread_id,
+                response_tx,
+            })
+            .await
+            .map_err(|_| IoError::from(ErrorKind::BrokenPipe))?;
+        response_rx
+            .await
+            .map_err(|_| IoError::from(ErrorKind::BrokenPipe))?
+    }
+
     /// Operating system reported by the app-server that serves these requests.
     pub fn platform_os(&self) -> Option<&str> {
         match self {
@@ -360,6 +383,10 @@ impl InProcessAppServerClient {
                             }) => {
                                 let send_result = request_sender.fail_server_request(request_id, error);
                                 let _ = response_tx.send(send_result);
+                            }
+                            Some(ClientCommand::SelectAttentionPrimary { thread_id, response_tx }) => {
+                                let result = request_sender.select_attention_primary(thread_id).await;
+                                let _ = response_tx.send(result);
                             }
                             Some(ClientCommand::Shutdown { response_tx }) => {
                                 let shutdown_result = handle.shutdown().await;
