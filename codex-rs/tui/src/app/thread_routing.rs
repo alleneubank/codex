@@ -1665,6 +1665,20 @@ impl App {
         Ok(())
     }
 
+    pub(super) async fn enqueue_started_primary_thread(
+        &mut self,
+        owner: crate::backend_id::BackendId,
+        started: AppServerStartedThread,
+    ) -> Result<()> {
+        // A startup response can arrive before the thread's first notification.
+        self.claim_thread_owner(ThreadKey {
+            backend_id: owner,
+            thread_id: started.session.thread_id,
+        })?;
+        self.enqueue_primary_thread_session(started.session, started.turns)
+            .await
+    }
+
     pub(super) async fn enqueue_primary_thread_session(
         &mut self,
         session: ThreadSessionState,

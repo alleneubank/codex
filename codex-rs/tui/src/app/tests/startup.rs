@@ -1675,6 +1675,7 @@ async fn startup_thread_started_discards_another_threads_buffered_events() {
     .await
     .expect("embedded app server");
     let thread_id = ThreadId::new();
+    assert_eq!(app.thread_backend_id(thread_id), None);
     app.handle_startup_thread_started(
         &mut app_server,
         Ok(AppServerStartedThread {
@@ -1687,6 +1688,10 @@ async fn startup_thread_started_discards_another_threads_buffered_events() {
     .await
     .expect("startup thread should attach");
 
+    assert_eq!(
+        app.thread_backend_id(thread_id),
+        Some(app_server.backend_id())
+    );
     assert!(app.pending_primary_events.is_empty());
     assert!(!app.has_queued_thread_events());
 }
