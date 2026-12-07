@@ -1405,7 +1405,7 @@ impl App {
                             started.session.approval_policy,
                         )?;
                 }
-                self.enqueue_primary_thread_session(started.session, started.turns)
+                self.enqueue_started_primary_thread(app_server.backend_id(), started)
                     .await?;
                 self.apply_backend_banner_fallback(app_server).await;
                 if let Some(model) = self.harness_overrides.model.as_deref()
