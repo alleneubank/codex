@@ -128,6 +128,7 @@ pub struct ConfigLayerEntry {
     pub disabled_reason: Option<String>,
     raw_toml: Option<RawTomlLayer>,
     hooks_config_folder_override: Option<AbsolutePathBuf>,
+    file_backed_user_config: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -146,6 +147,7 @@ impl ConfigLayerEntry {
             disabled_reason: None,
             raw_toml: None,
             hooks_config_folder_override: None,
+            file_backed_user_config: false,
         }
     }
 
@@ -166,6 +168,7 @@ impl ConfigLayerEntry {
                 base_dir: raw_toml_base_dir,
             }),
             hooks_config_folder_override: None,
+            file_backed_user_config: false,
         }
     }
 
@@ -182,7 +185,46 @@ impl ConfigLayerEntry {
             disabled_reason: Some(disabled_reason.into()),
             raw_toml: None,
             hooks_config_folder_override: None,
+            file_backed_user_config: false,
         }
+    }
+
+    pub(crate) fn from_user_config_file(
+        file: AbsolutePathBuf,
+        profile: Option<String>,
+        config: TomlValue,
+    ) -> Self {
+        Self {
+            file_backed_user_config: true,
+            ..Self::new(ConfigLayerSource::User { file, profile }, config)
+        }
+    }
+
+    /// Returns the admitted file backing this user layer, if it was loaded from disk.
+    pub fn user_config_file(&self) -> Option<&AbsolutePathBuf> {
+        match &self.name {
+            ConfigLayerSource::User { file, .. } if self.file_backed_user_config => Some(file),
+            _ => None,
+        }
+    }
+
+    /// Reads only hook state from the canonical user layer authority.
+    pub async fn read_user_hook_state(&self) -> std::io::Result<Option<TomlValue>> {
+        let Some(file) = self.user_config_file() else {
+            return Ok(None);
+        };
+        let contents = match tokio::fs::read_to_string(file).await {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let config = toml::from_str::<TomlValue>(&contents).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid user config TOML")
+        })?;
+        Ok(config
+            .get("hooks")
+            .and_then(|hooks| hooks.get("state"))
+            .cloned())
     }
 
     pub fn is_disabled(&self) -> bool {
@@ -712,7 +754,7 @@ impl ConfigLayerStack {
         profile: Option<&ProfileV2Name>,
         user_config: TomlValue,
     ) -> std::io::Result<Self> {
-        let user_layer = ConfigLayerEntry::new(
+        let mut user_layer = ConfigLayerEntry::new(
             ConfigLayerSource::User {
                 file: config_toml.clone(),
                 profile: profile.map(ToString::to_string),
@@ -729,7 +771,9 @@ impl ConfigLayerStack {
                 ConfigLayerSource::User { file, .. } if file == config_toml
             )
         }) {
-            layers.remove(index);
+            let previous = layers.remove(index);
+            user_layer.file_backed_user_config =
+                previous.name == user_layer.name && previous.file_backed_user_config;
         }
         match layers
             .iter()

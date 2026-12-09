@@ -93,6 +93,8 @@ pub(crate) struct Session {
     pub(crate) parent_observer_event_tx: OnceLock<Sender<Event>>,
     pub(super) agent_status: watch::Sender<AgentStatus>,
     pub(super) state: Mutex<SessionState>,
+    /// Orders reads and publication of plugin hook approvals across refresh callers.
+    pub(super) hook_refresh_lock: Mutex<()>,
     /// Serializes initial prefix publication until its reference context is installed.
     pub(super) initial_context_publication: Semaphore,
     /// Orders settings, retained context and realtime carryover with compaction checkpoints.
@@ -2230,6 +2232,7 @@ impl Session {
                 parent_observer_event_tx: OnceLock::new(),
                 agent_status,
                 state: Mutex::new(state),
+                hook_refresh_lock: Mutex::new(()),
                 initial_context_publication: Semaphore::new(/*permits*/ 1),
                 thread_settings_persistence: Arc::new(Semaphore::new(/*permits*/ 1)),
                 code_mode_message_tasks: CodeModeMessageTasks::default(),
