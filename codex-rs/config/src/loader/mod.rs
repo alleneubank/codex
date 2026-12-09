@@ -607,13 +607,7 @@ async fn load_user_config_layer(
     }
 
     load_config_toml_for_required_layer(fs, user_file, strict_config, |config_toml| {
-        ConfigLayerEntry::new(
-            ConfigLayerSource::User {
-                file: user_file.clone(),
-                profile: profile.clone(),
-            },
-            config_toml,
-        )
+        ConfigLayerEntry::from_user_config_file(user_file.clone(), profile, config_toml)
     })
     .await
 }
