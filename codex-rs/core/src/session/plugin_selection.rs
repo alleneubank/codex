@@ -16,18 +16,8 @@ impl Session {
             }
             Arc::clone(&state.session_configuration.original_config_do_not_use)
         };
-        let plugin_outcome = self
-            .services
-            .plugins_manager
-            .plugins_for_config(&config.plugins_config_input())
-            .await
-            .without_plugins(&turn_context.disabled_plugin_ids);
-        // Cache changes from another process do not notify this session's hook runtime.
-        if !self.hooks().matches_plugin_hooks(
-            plugin_outcome.iter_effective_plugin_hook_sources(),
-            plugin_outcome.iter_effective_plugin_hook_warnings(),
-        ) {
-            self.refresh_hooks(config).await;
-        }
+        // Another process can update plugin roots and their approvals without notifying us.
+        self.refresh_hooks_with_plugin_state(config, /*plugin_selection_only*/ true)
+            .await;
     }
 }

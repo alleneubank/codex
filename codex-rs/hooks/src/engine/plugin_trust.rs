@@ -22,6 +22,7 @@ pub(crate) struct PluginHookTrust {
     pub(super) trusted_hash: String,
     pub(super) trusted_content_hash: Option<String>,
     pub(super) legacy_path: Option<AbsolutePathBuf>,
+    pub(super) can_pin_legacy_approval: bool,
 }
 
 impl PluginHookTrust {
@@ -62,10 +63,18 @@ impl PluginHookTrust {
             }
             return Ok(true);
         }
-        if let Some(path) = &self.legacy_path {
+        let Some(path) = &self.legacy_path else {
+            return Ok(false);
+        };
+        if self.can_pin_legacy_approval {
             return Ok(migrate_legacy_trust(path, content_hash)? == content_hash);
         }
-        Ok(false)
+        // A live rebuild can reuse a legacy fingerprint already pinned by an earlier approval.
+        match fs::read_to_string(path) {
+            Ok(legacy_hash) => Ok(legacy_hash == content_hash),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }
 
