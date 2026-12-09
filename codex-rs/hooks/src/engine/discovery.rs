@@ -75,6 +75,7 @@ struct HookHandlerSource<'a> {
     plugin_content_hash: Option<&'a std::io::Result<String>>,
     config_layer_stack: Option<&'a ConfigLayerStack>,
     plugin_root: Option<&'a AbsolutePathBuf>,
+    can_pin_legacy_plugin_approval: bool,
 }
 
 enum HookRequirement<'a> {
@@ -112,6 +113,7 @@ struct HookDiscoveryPolicy<'a> {
     allow_managed_hooks_only: bool,
     bypass_hook_trust: bool,
     mode: DiscoveryMode,
+    can_pin_legacy_plugin_approval: bool,
 }
 
 impl HookDiscoveryPolicy<'_> {
@@ -126,6 +128,24 @@ pub(crate) fn discover_handlers(
     plugin_hook_load_warnings: Vec<String>,
     bypass_hook_trust: bool,
     mode: DiscoveryMode,
+) -> DiscoveryResult {
+    discover_handlers_with_plugin_hook_states(
+        config_layer_stack,
+        plugin_hook_sources,
+        plugin_hook_load_warnings,
+        bypass_hook_trust,
+        mode,
+        /*plugin_hook_states*/ None,
+    )
+}
+
+pub(crate) fn discover_handlers_with_plugin_hook_states(
+    config_layer_stack: Option<&ConfigLayerStack>,
+    plugin_hook_sources: Vec<PluginHookSource>,
+    plugin_hook_load_warnings: Vec<String>,
+    bypass_hook_trust: bool,
+    mode: DiscoveryMode,
+    plugin_hook_states: Option<&HashMap<String, HookStateToml>>,
 ) -> DiscoveryResult {
     let mut handlers = Vec::new();
     let mut hook_entries = Vec::new();
@@ -151,6 +171,7 @@ pub(crate) fn discover_handlers(
             }),
         bypass_hook_trust,
         mode,
+        can_pin_legacy_plugin_approval: plugin_hook_states.is_none(),
     };
 
     if let Some(config_layer_stack) = config_layer_stack {
@@ -180,6 +201,7 @@ pub(crate) fn discover_handlers(
                 plugin_content_hash: None,
                 config_layer_stack: None,
                 plugin_root: None,
+                can_pin_legacy_plugin_approval: false,
             };
             if !policy.allows(&policy_source) {
                 continue;
@@ -231,6 +253,7 @@ pub(crate) fn discover_handlers(
                         plugin_content_hash: None,
                         config_layer_stack: None,
                         plugin_root: None,
+                        can_pin_legacy_plugin_approval: false,
                     },
                     hook_events,
                     policy,
@@ -245,7 +268,7 @@ pub(crate) fn discover_handlers(
         &mut warnings,
         &mut display_order,
         plugin_hook_sources,
-        &hook_states,
+        plugin_hook_states.unwrap_or(&hook_states),
         policy,
     );
 
@@ -290,6 +313,7 @@ fn append_managed_requirement_handlers(
             plugin_content_hash: None,
             config_layer_stack: None,
             plugin_root: None,
+            can_pin_legacy_plugin_approval: false,
         },
         managed_hooks.get().hooks.as_ref().clone(),
         policy,
@@ -358,6 +382,7 @@ fn append_plugin_hook_sources(
                 plugin_content_hash: content_hash.as_deref(),
                 config_layer_stack: policy.config_layer_stack,
                 plugin_root: Some(&plugin_root),
+                can_pin_legacy_plugin_approval: policy.can_pin_legacy_plugin_approval,
             },
             hooks,
             policy,
@@ -615,6 +640,7 @@ fn append_environment_hooks(
             plugin_content_hash: None,
             config_layer_stack: None,
             plugin_root: None,
+            can_pin_legacy_plugin_approval: false,
         },
         source.hooks,
         HookDiscoveryPolicy {
@@ -622,6 +648,7 @@ fn append_environment_hooks(
             mode: DiscoveryMode::Runtime,
             allow_managed_hooks_only: true,
             bypass_hook_trust: false,
+            can_pin_legacy_plugin_approval: false,
         },
     );
     for entry in &mut discovered.hook_entries[entry_start..] {
@@ -935,6 +962,7 @@ fn append_matcher_groups(
                         .and_then(|stack| super::plugin_trust::legacy_trust_path(stack, plugin_id)),
                     declaration_hash,
                     trusted_hash: trusted_hash.to_owned(),
+                    can_pin_legacy_approval: source.can_pin_legacy_plugin_approval,
                     trusted_content_hash: state
                         .and_then(|state| state.trusted_content_hash.clone()),
                 })
@@ -1247,6 +1275,7 @@ mod tests {
             plugin_content_hash: None,
             config_layer_stack: None,
             plugin_root: None,
+            can_pin_legacy_plugin_approval: false,
         }
     }
 
@@ -1268,6 +1297,7 @@ mod tests {
             plugin_content_hash: None,
             config_layer_stack: None,
             plugin_root: None,
+            can_pin_legacy_plugin_approval: false,
         }
     }
 

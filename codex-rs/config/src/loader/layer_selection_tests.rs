@@ -62,6 +62,7 @@ invalid = ["#,
         TomlValue::Table(toml::map::Map::new()),
         "expected ignored user config to preserve only layer metadata"
     );
+    assert_eq!(user_layer.user_config_file(), None);
     assert_eq!(layers.effective_config().get("model"), None);
     Ok(())
 }

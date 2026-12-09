@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use codex_config::ConfigLayerSource;
@@ -19,32 +20,83 @@ pub fn hook_states_from_stack(
         return HashMap::new();
     };
 
-    let mut states: HashMap<String, HookStateToml> = HashMap::new();
-    for layer in config_layer_stack.all_layers_low_to_high() {
-        if !matches!(
-            layer.name,
-            ConfigLayerSource::User { .. } | ConfigLayerSource::SessionFlags
-        ) {
-            continue;
+    hook_states_from_layers(
+        config_layer_stack
+            .all_layers_low_to_high()
+            .filter(|layer| supplies_hook_state(&layer.name))
+            .filter_map(|layer| hook_state_section(&layer.config)),
+    )
+}
+
+pub(crate) async fn read_plugin_hook_states(
+    stack: &ConfigLayerStack,
+    pinned: &HashMap<String, HookStateToml>,
+) -> Option<HashMap<String, HookStateToml>> {
+    let mut file_backed = false;
+    let mut read_failed = false;
+    let mut sections = Vec::new();
+    for layer in stack
+        .all_layers_low_to_high()
+        .filter(|layer| supplies_hook_state(&layer.name))
+    {
+        if let Some(file) = layer.user_config_file() {
+            file_backed = true;
+            match layer.read_user_hook_state().await {
+                Ok(Some(section)) => sections.push((true, Cow::Owned(section))),
+                Ok(None) => {}
+                Err(error) => {
+                    read_failed = true;
+                    tracing::warn!(path = %file.display(), %error, "failed to reload plugin hook approvals");
+                }
+            }
+        } else if let Some(section) = hook_state_section(&layer.config) {
+            sections.push((false, Cow::Borrowed(section)));
         }
+    }
+    if !file_backed {
+        return None;
+    }
 
-        let Some(state_value) = layer
-            .config
-            .get("hooks")
-            .and_then(|hooks| hooks.get("state"))
-        else {
+    let mut states = hook_states_from_layers(sections.iter().filter_map(|(from_file, section)| {
+        (!read_failed || !*from_file).then_some(section.as_ref())
+    }));
+    for (key, state) in &mut states {
+        // A new declaration-only approval from disk cannot authorize plugin contents.
+        if state.trusted_content_hash.is_none()
+            && pinned
+                .get(key)
+                .and_then(|state| state.trusted_hash.as_ref())
+                != state.trusted_hash.as_ref()
+        {
+            state.trusted_hash = None;
+        }
+    }
+    Some(states)
+}
+
+fn supplies_hook_state(source: &ConfigLayerSource) -> bool {
+    matches!(
+        source,
+        ConfigLayerSource::User { .. } | ConfigLayerSource::SessionFlags
+    )
+}
+
+fn hook_state_section(config: &TomlValue) -> Option<&TomlValue> {
+    config.get("hooks")?.get("state")
+}
+
+fn hook_states_from_layers<'a>(
+    sections: impl IntoIterator<Item = &'a TomlValue>,
+) -> HashMap<String, HookStateToml> {
+    let mut states: HashMap<String, HookStateToml> = HashMap::new();
+    for section in sections {
+        let TomlValue::Table(state_by_key) = section else {
             continue;
         };
-        let TomlValue::Table(state_by_key) = state_value else {
-            continue;
-        };
-
         for (key, state_value) in state_by_key {
             let state: HookStateToml = match state_value.clone().try_into() {
                 Ok(state) => state,
-                Err(_) => {
-                    continue;
-                }
+                Err(_) => continue,
             };
             let key = key.trim();
             if key.is_empty() {
@@ -64,7 +116,6 @@ pub fn hook_states_from_stack(
             }
         }
     }
-
     states
 }
 
