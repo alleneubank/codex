@@ -578,17 +578,36 @@ async fn plugin_upgrade_refreshes_hook_runtime_for_loaded_session() -> Result<()
 
 #[tokio::test]
 async fn loaded_session_refreshes_externally_updated_plugin_hooks() -> Result<()> {
+    drive_external_plugin_hook_upgrade(/*approve_updates*/ true).await
+}
+
+#[tokio::test]
+async fn loaded_session_rejects_an_unapproved_external_plugin_hook_upgrade() -> Result<()> {
+    drive_external_plugin_hook_upgrade(/*approve_updates*/ false).await
+}
+
+async fn drive_external_plugin_hook_upgrade(approve_updates: bool) -> Result<()> {
     skip_if_host_windows!(Ok(()));
     skip_if_remote!(Ok(()), "command hooks use host-local script and log paths");
 
-    let server = create_mock_responses_server_sequence_unchecked(vec![
-        create_final_assistant_message_sse_response("Version 1")?,
-        create_final_assistant_message_sse_response("Version 2 needs approval")?,
-        create_final_assistant_message_sse_response("Version 2")?,
-        create_final_assistant_message_sse_response("Rollback needs approval")?,
-        create_final_assistant_message_sse_response("Rollback")?,
-    ])
-    .await;
+    let mut versions = vec![
+        ("1.0.0", HookTrustStatus::Trusted),
+        ("2.0.0", HookTrustStatus::Modified),
+    ];
+    if approve_updates {
+        versions.extend([
+            ("2.0.0", HookTrustStatus::Trusted),
+            ("0.9.0", HookTrustStatus::Modified),
+            ("0.9.0", HookTrustStatus::Trusted),
+        ]);
+    }
+    let responses = versions
+        .iter()
+        .map(|(version, _)| {
+            create_final_assistant_message_sse_response(&format!("Version {version}"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let server = create_mock_responses_server_sequence_unchecked(responses).await;
     let codex_home = TempDir::new()?;
     let source = TempDir::new()?;
     let hook_log_path = codex_home.path().join("plugin-hook-versions.log");
@@ -649,13 +668,7 @@ async fn loaded_session_refreshes_externally_updated_plugin_hooks() -> Result<()
         timeout(DEFAULT_TIMEOUT, mcp.read_response(start_id)).await??;
 
     let mut expected_versions = String::new();
-    for (version, expected_trust) in [
-        ("1.0.0", HookTrustStatus::Trusted),
-        ("2.0.0", HookTrustStatus::Modified),
-        ("2.0.0", HookTrustStatus::Trusted),
-        ("0.9.0", HookTrustStatus::Modified),
-        ("0.9.0", HookTrustStatus::Trusted),
-    ] {
+    for (version, expected_trust) in versions {
         // This test process updates the shared store without notifying app-server.
         write_versioned_plugin_hook(source.path(), version, &hook_log_path)?;
         store.install(AbsolutePathBuf::try_from(source.path())?, plugin_id.clone())?;
@@ -720,8 +733,14 @@ async fn loaded_session_refreshes_externally_updated_plugin_hooks() -> Result<()
                 },
             );
         }
-        if expected_trust == HookTrustStatus::Modified {
-            let trust_id = mcp
+        if approve_updates && expected_trust == HookTrustStatus::Modified {
+            // Approval comes from a different server that has no handle to this thread.
+            let mut approval_server = TestAppServer::builder()
+                .with_codex_home(codex_home.path())
+                .without_auto_env()
+                .build_initialized_with_timeout(DEFAULT_TIMEOUT)
+                .await?;
+            let trust_id = approval_server
                 .send_config_batch_write_request(ConfigBatchWriteParams {
                     edits: vec![ConfigEdit {
                         key_path: format!("hooks.state.\"{}\".trusted_hash", hook.key),
@@ -734,7 +753,7 @@ async fn loaded_session_refreshes_externally_updated_plugin_hooks() -> Result<()
                 })
                 .await?;
             let _: codex_app_server_protocol::ConfigWriteResponse =
-                timeout(DEFAULT_TIMEOUT, mcp.read_response(trust_id)).await??;
+                timeout(DEFAULT_TIMEOUT, approval_server.read_response(trust_id)).await??;
         }
     }
     Ok(())
