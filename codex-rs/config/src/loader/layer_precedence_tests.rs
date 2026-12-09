@@ -115,11 +115,9 @@ async fn returns_packaged_defaults_when_other_layers_are_missing() {
     let user_layer = layers
         .get_active_user_layer()
         .expect("expected a user layer even when CODEX_HOME/config.toml does not exist");
-    let expected_user_layer = ConfigLayerEntry::new(
-        ConfigLayerSource::User {
-            file: AbsolutePathBuf::resolve_path_against_base(CONFIG_TOML_FILE, tmp.path()),
-            profile: None,
-        },
+    let expected_user_layer = ConfigLayerEntry::from_user_config_file(
+        AbsolutePathBuf::resolve_path_against_base(CONFIG_TOML_FILE, tmp.path()),
+        /*profile*/ None,
         TomlValue::Table(toml::map::Map::new()),
     );
     assert_eq!(&expected_user_layer, user_layer);
@@ -201,6 +199,35 @@ approval_policy = "on-request"
             .and_then(TomlValue::as_str),
         Some("on-request")
     );
+}
+
+#[tokio::test]
+async fn hook_state_from_user_file_survives_layer_replacement() -> anyhow::Result<()> {
+    let tmp = tempdir()?;
+    let file = AbsolutePathBuf::resolve_path_against_base(CONFIG_TOML_FILE, tmp.path());
+    let options = LoaderOverrides::without_managed_config_for_tests();
+    let cwd = AbsolutePathBuf::try_from(tmp.path())?;
+    std::fs::write(
+        &file,
+        "[hooks.state.sample]\ntrusted_hash = 'saved declaration'\ntrusted_content_hash = 'saved content'\n",
+    )?;
+    let stack = load_layers(tmp.path(), cwd, options).await?;
+    let replaced = stack.with_user_config(
+        &file,
+        toml::from_str("[hooks.state.sample]\ntrusted_hash = 'in-memory declaration'\n")?,
+    )?;
+
+    assert_eq!(
+        replaced
+            .get_active_user_layer()
+            .expect("active user layer")
+            .read_user_hook_state()
+            .await?,
+        Some(toml::from_str(
+            "[sample]\ntrusted_hash = 'saved declaration'\ntrusted_content_hash = 'saved content'\n"
+        )?)
+    );
+    Ok(())
 }
 
 #[tokio::test]

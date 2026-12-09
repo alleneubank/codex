@@ -2698,7 +2698,17 @@ impl Session {
         state.session_configuration.provider.info().clone()
     }
 
-    pub(crate) async fn refresh_hooks(&self, mut config: Arc<Config>) {
+    pub(crate) async fn refresh_hooks(&self, config: Arc<Config>) {
+        self.refresh_hooks_with_plugin_state(config, /*plugin_selection_only*/ false)
+            .await;
+    }
+
+    async fn refresh_hooks_with_plugin_state(
+        &self,
+        mut config: Arc<Config>,
+        plugin_selection_only: bool,
+    ) {
+        let _refresh = self.hook_refresh_lock.lock().await;
         loop {
             let disabled_plugin_ids = self.state.lock().await.active_disabled_plugin_ids.clone();
             let environments = self.services.turn_environments.snapshot().await;
@@ -2709,6 +2719,7 @@ impl Session {
                 &disabled_plugin_ids,
             )
             .await;
+            let plugin_hook_states = hooks_config.read_plugin_hook_states().await;
 
             let state = self.state.lock().await;
             if Arc::ptr_eq(
@@ -2716,8 +2727,15 @@ impl Session {
                 &config,
             ) && state.active_disabled_plugin_ids == disabled_plugin_ids
             {
-                let hooks = self.hooks().reconfigured(hooks_config);
-                self.services.hooks.store(Arc::new(hooks));
+                let current_hooks = self.hooks();
+                if !plugin_selection_only
+                    || !current_hooks
+                        .matches_plugin_hooks(&hooks_config, plugin_hook_states.as_ref())
+                {
+                    let hooks = current_hooks
+                        .reconfigured_with_plugin_hook_states(hooks_config, plugin_hook_states);
+                    self.services.hooks.store(Arc::new(hooks));
+                }
                 return;
             }
             // Unrelated updates can replace the owner too. Rebuild current inputs
