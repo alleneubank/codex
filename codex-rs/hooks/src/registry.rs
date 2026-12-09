@@ -34,6 +34,7 @@ use crate::types::HookPayload;
 use crate::types::HookResponse;
 use async_channel::Receiver;
 use codex_config::ConfigLayerStack;
+use codex_config::HookStateToml;
 use codex_plugin::ExecutorPluginHookSource;
 use codex_plugin::PluginHookSource;
 use codex_protocol::ThreadId;
@@ -41,6 +42,7 @@ use codex_protocol::protocol::HookCompletedEvent;
 use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::HookExecutionMode;
 use codex_protocol::shell_environment::scrub_non_inheritable_env_vars;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::future::Future;
 use std::sync::Arc;
@@ -81,6 +83,15 @@ impl HooksConfig {
         );
         Ok(())
     }
+
+    pub async fn read_plugin_hook_states(&self) -> Option<HashMap<String, HookStateToml>> {
+        if !self.feature_enabled || self.plugin_hook_sources.is_empty() {
+            return None;
+        }
+        let stack = self.config_layer_stack.as_ref()?;
+        let pinned = crate::hook_states_from_stack(Some(stack));
+        crate::config_rules::read_plugin_hook_states(stack, &pinned).await
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -98,6 +109,7 @@ pub struct Hooks {
     engine: ClaudeHooksEngine,
     plugin_hook_sources: Arc<[PluginHookSource]>,
     plugin_hook_load_warnings: Arc<[String]>,
+    plugin_hook_states: Arc<HashMap<String, HookStateToml>>,
 }
 
 impl Hooks {
@@ -110,9 +122,13 @@ impl Hooks {
     ) -> anyhow::Result<(Self, Receiver<codex_protocol::protocol::HookCompletedEvent>)> {
         let (result_sender, result_receiver) = async_channel::unbounded();
         let environment = Arc::new(std::env::vars_os().collect());
-        let hooks = Self::from_config(config, mcp_executor, Arc::clone(&environment), |shell| {
-            CommandHookRuntime::new(shell, environment, thread_id, result_sender)
-        });
+        let hooks = Self::from_config(
+            config,
+            /*plugin_hook_states*/ None,
+            mcp_executor,
+            Arc::clone(&environment),
+            |shell| CommandHookRuntime::new(shell, environment, thread_id, result_sender),
+        );
         crate::engine::discovery::ensure_required_hooks_loaded(
             hooks.engine.required_load_errors(),
         )?;
@@ -121,21 +137,32 @@ impl Hooks {
 
     /// Preserve in-flight background hooks while applying a refreshed configuration.
     pub fn reconfigured(&self, config: HooksConfig) -> Self {
+        self.reconfigured_with_plugin_hook_states(config, /*plugin_hook_states*/ None)
+    }
+
+    pub fn reconfigured_with_plugin_hook_states(
+        &self,
+        config: HooksConfig,
+        plugin_hook_states: Option<HashMap<String, HookStateToml>>,
+    ) -> Self {
         Self::from_config(
             config,
+            plugin_hook_states,
             Arc::clone(&self.engine.mcp_executor),
             Arc::clone(&self.environment),
             |shell| self.engine.command_runtime.reconfigured(shell),
         )
     }
 
-    pub fn matches_plugin_hooks<'a>(
+    pub fn matches_plugin_hooks(
         &self,
-        sources: impl IntoIterator<Item = &'a PluginHookSource>,
-        warnings: impl IntoIterator<Item = &'a String>,
+        config: &HooksConfig,
+        plugin_hook_states: Option<&HashMap<String, HookStateToml>>,
     ) -> bool {
-        self.plugin_hook_sources.iter().eq(sources)
-            && self.plugin_hook_load_warnings.iter().eq(warnings)
+        self.plugin_hook_sources.as_ref() == config.plugin_hook_sources.as_slice()
+            && self.plugin_hook_load_warnings.as_ref()
+                == config.plugin_hook_load_warnings.as_slice()
+            && plugin_hook_states.is_none_or(|states| states == self.plugin_hook_states.as_ref())
     }
 
     /// Adds only owner-admitted requirements hooks; execution remains scoped to their environment.
@@ -226,6 +253,7 @@ impl Hooks {
 
     fn from_config(
         mut config: HooksConfig,
+        plugin_hook_states: Option<HashMap<String, HookStateToml>>,
         mcp_executor: Arc<dyn HookMcpExecutor>,
         environment: Arc<Vec<(OsString, OsString)>>,
         build_runtime: impl FnOnce(CommandShell) -> CommandHookRuntime,
@@ -234,7 +262,12 @@ impl Hooks {
             program: config.shell_program.take().unwrap_or_default(),
             args: std::mem::take(&mut config.shell_args),
         });
-        let engine = ClaudeHooksEngine::from_config(&config, command_runtime, mcp_executor);
+        let engine = ClaudeHooksEngine::from_config(
+            &config,
+            plugin_hook_states.as_ref(),
+            command_runtime,
+            mcp_executor,
+        );
         let after_agent = config
             .legacy_notify_argv
             .filter(|argv| !config.managed_only && !argv.is_empty() && !argv[0].is_empty())
@@ -247,6 +280,9 @@ impl Hooks {
             engine,
             plugin_hook_sources: config.plugin_hook_sources.into(),
             plugin_hook_load_warnings: config.plugin_hook_load_warnings.into(),
+            plugin_hook_states: Arc::new(plugin_hook_states.unwrap_or_else(|| {
+                crate::hook_states_from_stack(config.config_layer_stack.as_ref())
+            })),
         }
     }
 

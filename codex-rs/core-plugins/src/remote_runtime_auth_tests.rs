@@ -8,6 +8,7 @@ use codex_http_client::NetworkPolicyController;
 use codex_http_client::NetworkPolicyDenied;
 use codex_http_client::OutboundProxyPolicy;
 use codex_login::AuthCredentialsStoreMode;
+use codex_login::AuthHome;
 use codex_login::AuthKeyringBackendKind;
 use codex_login::AuthManager;
 use codex_login::AuthRouteConfig;
@@ -93,8 +94,9 @@ async fn plugin_runtime_auth_shares_registration_and_strips_cross_origin_auth() 
         let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault)
             .with_network_policy(policy.clone());
         let home = tempfile::tempdir().unwrap();
+        let auth_home = AuthHome::from_directory(home.path().to_path_buf());
         codex_login::auth::login_with_chatgpt_auth_tokens(
-            home.path(),
+            &auth_home,
             &token,
             "account-a",
             /*chatgpt_plan_type*/ None,
@@ -102,7 +104,7 @@ async fn plugin_runtime_auth_shares_registration_and_strips_cross_origin_auth() 
         .unwrap();
         let credentials = Arc::new(
             AuthManager::new(
-                home.path().to_path_buf(),
+                auth_home,
                 /*enable_codex_api_key_env*/ false,
                 AuthCredentialsStoreMode::Ephemeral,
                 /*forced_chatgpt_workspace_id*/ None,

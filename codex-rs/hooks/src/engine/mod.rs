@@ -363,6 +363,7 @@ pub(crate) struct ClaudeHooksEngine {
 impl ClaudeHooksEngine {
     pub(crate) fn from_config(
         config: &crate::HooksConfig,
+        plugin_hook_states: Option<&HashMap<String, codex_config::HookStateToml>>,
         command_runtime: CommandHookRuntime,
         mcp_executor: Arc<dyn HookMcpExecutor>,
     ) -> Self {
@@ -381,7 +382,7 @@ impl ClaudeHooksEngine {
         }
 
         let _ = schema_loader::generated_hook_schemas();
-        let mut discovered = discovery::discover_handlers(
+        let mut discovered = discovery::discover_handlers_with_plugin_hook_states(
             config.config_layer_stack.as_ref(),
             config.plugin_hook_sources.clone(),
             config.plugin_hook_load_warnings.clone(),
@@ -391,6 +392,7 @@ impl ClaudeHooksEngine {
             } else {
                 discovery::DiscoveryMode::Runtime
             },
+            plugin_hook_states,
         );
         if !enabled {
             discovered.handlers.retain(|handler| handler.builtin);

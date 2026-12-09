@@ -125,6 +125,7 @@ impl ClaudeHooksEngine {
                 plugin_hook_load_warnings,
                 ..Default::default()
             },
+            /*plugin_hook_states*/ None,
             command_runtime,
             mcp_executor,
         )
