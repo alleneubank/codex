@@ -101,6 +101,12 @@ pub struct Cli {
     #[arg(long)]
     pub no_daemon: bool,
 
+    #[arg(long, hide = true, requires = "rex_codex_auth_home")]
+    pub rex_codex_home: Option<String>,
+
+    #[arg(long, hide = true, requires = "rex_codex_home")]
+    pub rex_codex_auth_home: Option<String>,
+
     #[clap(skip)]
     pub config_overrides: CliConfigOverrides,
 }

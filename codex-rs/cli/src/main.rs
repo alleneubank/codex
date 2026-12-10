@@ -2802,6 +2802,8 @@ fn merge_interactive_cli_flags(interactive: &mut TuiCli, mut subcommand_cli: Tui
         web_search,
         no_alt_screen,
         no_daemon,
+        rex_codex_home,
+        rex_codex_auth_home,
         prompt,
         config_overrides,
         ..
@@ -2819,6 +2821,10 @@ fn merge_interactive_cli_flags(interactive: &mut TuiCli, mut subcommand_cli: Tui
     }
     interactive.no_alt_screen |= no_alt_screen;
     interactive.no_daemon |= no_daemon;
+    if rex_codex_home.is_some() {
+        interactive.rex_codex_home = rex_codex_home;
+        interactive.rex_codex_auth_home = rex_codex_auth_home;
+    }
     if strict_config {
         interactive.strict_config = true;
     }
