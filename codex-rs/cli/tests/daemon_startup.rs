@@ -24,6 +24,12 @@ async fn terminal_resume_reports_the_native_executable_and_clears_on_quit() -> R
 
 #[tokio::test]
 #[cfg(unix)]
+async fn terminal_resume_reports_a_yolo_launch_with_its_custom_home() -> Result<()> {
+    daemon_startup("restore-yolo").await
+}
+
+#[tokio::test]
+#[cfg(unix)]
 async fn agents_can_offer_restart_for_managed_daemon() -> Result<()> {
     daemon_startup("agents").await
 }
@@ -191,6 +197,8 @@ async fn daemon_startup(command: &str) -> Result<()> {
     let elevated = false;
     let elevated_launch = command.starts_with("elevated");
     let custom_oss = command.starts_with("oss-custom-");
+    let yolo_restore = command == "restore-yolo";
+    let terminal_restore = command == "restore" || yolo_restore;
     let codex = codex_utils_cargo_bin::cargo_bin("codex")?.canonicalize()?;
     let workspace = tempfile::tempdir()?;
     let workspace_path = workspace.path().canonicalize()?;
@@ -272,7 +280,7 @@ model_provider = "local"
 model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "responses" }}"#,
                     model.uri(),
                 )
-            } else if command == "restore" {
+            } else if terminal_restore {
                 // Bazel may stage the native executable inside the default temporary write grant.
                 "default_permissions=\":read-only\"\ntui.status_line=[\"model\",\"thread-id\",\"thread-name\"]".to_string()
             } else if command == "start" || (mismatch && command != "mismatch-cancel") {
@@ -303,6 +311,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
     }
     let mut env = std::env::vars().collect::<std::collections::HashMap<_, _>>();
     for key in [
+        "CODEX_AUTH_HOME",
         "CODEX_EXEC_SERVER_URL",
         "CODEX_OSS_BASE_URL",
         "CODEX_OSS_PORT",
@@ -322,6 +331,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
     if command == "restore" {
         std::os::unix::fs::symlink(home.path(), user_home.path().join(".codex"))?;
         env.insert("HOME".into(), user_home.path().display().to_string());
+        env.remove("TERM_PROGRAM");
         // A project first on PATH must not redirect the absolute resume command.
         let path = env.entry("PATH".into()).or_default();
         *path = format!("{}:{path}", workspace_path.display());
@@ -334,13 +344,28 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
     env.insert("TERM".into(), "xterm-256color".into());
     env.remove("OSC7577_TOKEN");
     let token = "test-pane-token-0123456789";
-    if matches!(command, "restore" | "resume") {
+    let resume_home = home.path().canonicalize()?.display().to_string();
+    let resume_auth_home = home.path().canonicalize()?.join("auth fixture");
+    let resume_auth_path = resume_auth_home
+        .to_str()
+        .context("auth home is not UTF-8")?;
+    if terminal_restore || command == "resume" {
         env.retain(|key, _| {
             !key.starts_with("TMUX")
                 && !key.starts_with("ZELLIJ")
                 && !matches!(key.as_str(), "STY" | "SSH_TTY" | "SSH_CONNECTION")
         });
         env.insert("OSC7577_TOKEN".into(), token.into());
+        if yolo_restore {
+            env.insert("TERM_PROGRAM".into(), "rex".into());
+            fs::create_dir(&resume_auth_home)?;
+            fs::rename(
+                home.path().join("auth.json"),
+                resume_auth_home.join("auth.json"),
+            )?;
+            env.insert("CODEX_HOME".into(), resume_home.clone());
+            env.insert("CODEX_AUTH_HOME".into(), resume_auth_path.into());
+        }
     }
     let mut args = vec!["--no-alt-screen".to_string()];
     let mut steps: VecDeque<(&str, &[u8])> = VecDeque::new();
@@ -414,7 +439,28 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         } else {
             None
         };
-        let expected = if command == "restore" {
+        let expected = if terminal_restore {
+            if yolo_restore {
+                args.extend([
+                    "--no-daemon".into(),
+                    "--rex-codex-home".into(),
+                    resume_home.clone(),
+                    "--rex-codex-auth-home".into(),
+                    resume_auth_path.into(),
+                    "--yolo".into(),
+                    "--search".into(),
+                    "-m".into(),
+                    "gpt-5.6-terra".into(),
+                    "--config".into(),
+                    "allow_login_shell=false".into(),
+                    "--config".into(),
+                    "shell_environment_policy.inherit=\"all\"".into(),
+                    "--config".into(),
+                    "shell_environment_policy.experimental_use_profile=false".into(),
+                    "-c".into(),
+                    "model_reasoning_effort=high".into(),
+                ]);
+            }
             "GPT-5.6-Terra"
         } else if command == "start" {
             args.extend(["--search".into(), "--approve-for-me".into()]);
@@ -730,7 +776,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                     } else if command == "start" {
                         ensure!(text.contains("Server:Localbackgroundserver"));
                         ensure!(home.path().join("app-server-daemon/daemon.pid").exists());
-                    } else if command == "restore" {
+                    } else if terminal_restore {
                         use base64::{Engine, engine::general_purpose::STANDARD};
                         use sha2::Digest;
                         // A provisional composer can show the model before the thread exists.
@@ -738,9 +784,31 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                         let Some(id) = status.split_whitespace().find(|s| codex_protocol::ThreadId::from_string(s).is_ok()) else {
                             continue;
                         };
-                        ensure!(pid_file.exists());
+                        ensure!(pid_file.exists() != yolo_restore);
                         let executable = codex.to_str().context("executable is not UTF-8")?;
-                        let argv = [executable, "resume", id].map(|arg| STANDARD.encode(arg)).join(",");
+                        let mut resume_args = vec![executable, "resume", id];
+                        if yolo_restore {
+                            resume_args.extend([
+                                "--no-daemon",
+                                "--rex-codex-home",
+                                &resume_home,
+                                "--rex-codex-auth-home",
+                                resume_auth_path,
+                                "--yolo",
+                                "--search",
+                                "--model",
+                                "gpt-5.6-terra",
+                                "--config",
+                                "allow_login_shell=false",
+                                "--config",
+                                "shell_environment_policy.inherit=\"all\"",
+                                "--config",
+                                "shell_environment_policy.experimental_use_profile=false",
+                                "--config",
+                                "model_reasoning_effort=\"high\"",
+                            ]);
+                        }
+                        let argv = resume_args.into_iter().map(|arg| STANDARD.encode(arg)).collect::<Vec<_>>().join(",");
                         let cwd = STANDARD.encode(workspace_path.to_str().context("workspace path is not UTF-8")?);
                         let restore = format!("argv={argv}:cwd={cwd}");
                         // Renaming a draft saves it. Its pane can then restore it until /quit.
@@ -797,9 +865,9 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             )
         })
         .await;
-        if matches!(command, "restore" | "mismatch-cancel") && matches!(result, Ok(Ok(()))) {
+        if (terminal_restore || command == "mismatch-cancel") && matches!(result, Ok(Ok(()))) {
             let status = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), exit).await??;
-            ensure!((status == 0) == (command == "restore"), "{command} exited with {status}");
+            ensure!((status == 0) == terminal_restore, "{command} exited with {status}");
         }
         Ok::<_, anyhow::Error>((
             session,
