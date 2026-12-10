@@ -126,6 +126,7 @@ pub(super) async fn run_main_inner(
             std::process::exit(1);
         }
     };
+    let rex_homes = cli.validate_rex_resume_homes(&codex_home)?;
 
     // A bound socket at the default path may be an SSH forward. Keep a verified
     // endpoint so replacing the advertised alias cannot redirect local config.
@@ -204,6 +205,21 @@ pub(super) async fn run_main_inner(
             });
         }
     }
+    cli.prepare_terminal_resume(
+        crate::app::terminal_resume::StartupContext {
+            codex_home: &codex_home,
+            overrides: &cli_kv_overrides,
+            explicit_remote: explicit_remote_endpoint.is_some(),
+            workload_identity: workload_identity_selected,
+            custom_loader: !loader_overrides_are_default(&launch_loader_overrides),
+            explicit_exec_server: std::env::var_os(
+                codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR,
+            )
+            .is_some(),
+        },
+        rex_homes,
+    );
+
     // Like --model, --search applies to the thread without configuring the daemon.
     // Append it after explicit -c overrides to preserve its precedence.
     if cli.web_search {
@@ -280,30 +296,6 @@ pub(super) async fn run_main_inner(
             strict_config,
         )
         .await;
-    }
-
-    // Skip launch overrides that a plain resume command cannot reconstruct.
-    // A provider configured with env_key still needs that variable on the next turn.
-    if explicit_remote_endpoint.is_some()
-        || (cli.terminal_resume.is_some()
-            && dirs::home_dir().is_none_or(|home| {
-                !crate::app::terminal_resume::uses_default_home(&codex_home, &home)
-            }))
-        || workload_identity_selected
-        || cli.oss
-        || cli.config_profile_v2.is_some()
-        || cli.sandbox_mode.is_some()
-        || cli.approval_policy.is_some()
-        || cli.initial_approval_preset.is_some()
-        || cli.dangerously_bypass_approvals_and_sandbox
-        || !cli.add_dir.is_empty()
-        || !cli_kv_overrides.is_empty()
-        || !loader_overrides_are_default(&launch_loader_overrides)
-        || strict_config
-        || cli.bypass_hook_trust
-        || std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).is_some()
-    {
-        cli.terminal_resume = None;
     }
 
     let reuse_implicit_local_daemon = daemon_exclusion.is_none();

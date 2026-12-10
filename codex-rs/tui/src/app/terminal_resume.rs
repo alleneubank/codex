@@ -1,6 +1,7 @@
 //! Register saved local chats with OSC 7577. Use the native executable captured
 //! at startup so a new shell's PATH cannot select another CLI or interpreter.
 
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -12,9 +13,14 @@ use crate::session_state::ConfirmedPermissions;
 use crate::session_state::ThreadSessionState;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use codex_app_server_protocol::AskForApproval;
 use codex_protocol::ThreadId;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::openai_models::ReasoningEffort;
+use codex_terminal_detection::TerminalName;
+use codex_terminal_detection::terminal_info;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_home_dir::find_auth_home_for_path;
 use codex_utils_path_uri::PathUri;
 use futures::future::BoxFuture;
 use sha2::Digest as _;
@@ -23,6 +29,11 @@ use sha2::Sha256;
 // Stay within the minimum full sequence size supported by OSC 7577 terminals.
 const MAX_REPORT_BYTES: usize = 2048;
 const FRAMING_BYTES: usize = "\x1b]7577;:mac=\x1b\\".len() + 64;
+const YOLO_FLAG: &str = "--yolo";
+const CONFIG_FLAG: &str = "--config";
+const REX_CODEX_HOME_FLAG: &str = "--rex-codex-home";
+const REX_CODEX_AUTH_HOME_FLAG: &str = "--rex-codex-auth-home";
+const MAX_MODEL_ID_BYTES: usize = 128;
 
 #[derive(Clone, derive_more::Debug)]
 #[debug("Launch([redacted])")]
@@ -30,6 +41,9 @@ pub(crate) struct Launch {
     token: String,
     executable: AbsolutePathBuf,
     no_daemon: bool,
+    rex: bool,
+    rex_homes: Option<RexHomes>,
+    rex_options: Option<RexOptions>,
 }
 
 impl Launch {
@@ -47,24 +61,264 @@ impl Launch {
             token,
             executable: executable.clone(),
             no_daemon,
+            rex: false,
+            rex_homes: None,
+            rex_options: None,
         })
+    }
+
+    fn is_yolo(&self) -> bool {
+        self.rex_options
+            .as_ref()
+            .is_some_and(|options| options.yolo)
     }
 }
 
+/// The launcher's expectations stay in argv while Rex persists the pane environment.
+#[derive(Clone)]
+pub(crate) struct RexHomes {
+    codex: String,
+    auth: String,
+}
+
+impl RexHomes {
+    fn args(&self) -> impl Iterator<Item = &str> {
+        [
+            REX_CODEX_HOME_FLAG,
+            self.codex.as_str(),
+            REX_CODEX_AUTH_HOME_FLAG,
+            self.auth.as_str(),
+        ]
+        .into_iter()
+    }
+}
+
+/// Only the settings understood by both Codex and the fleet's Rex rule may be replayed.
+#[derive(Clone)]
+struct RexOptions {
+    yolo: bool,
+    search: bool,
+    model: Option<String>,
+    config: Vec<String>,
+}
+
+impl RexOptions {
+    fn new(
+        yolo: bool,
+        search: bool,
+        model: Option<&str>,
+        overrides: &[(String, toml::Value)],
+    ) -> Option<Self> {
+        if overrides.len() > MAX_REPORT_BYTES / CONFIG_FLAG.len()
+            || model.is_some_and(|id| {
+                id.is_empty()
+                    || id.starts_with('-')
+                    || id.len() > MAX_MODEL_ID_BYTES
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
+            })
+        {
+            return None;
+        }
+        let config = overrides
+            .iter()
+            .map(|(key, value)| match (key.as_str(), value) {
+                ("allow_login_shell", toml::Value::Boolean(false))
+                | (
+                    "shell_environment_policy.experimental_use_profile",
+                    toml::Value::Boolean(false),
+                ) => Some(format!("{key}=false")),
+                ("features.fast_mode", toml::Value::Boolean(true)) => Some(format!("{key}=true")),
+                ("shell_environment_policy.inherit", toml::Value::String(value))
+                    if value == "all" =>
+                {
+                    Some(format!(r#"{key}="all""#))
+                }
+                ("service_tier", toml::Value::String(value)) if value == "fast" => {
+                    Some(format!(r#"{key}="fast""#))
+                }
+                ("model_reasoning_effort", toml::Value::String(value)) => {
+                    let effort = value.parse::<ReasoningEffort>().ok()?;
+                    (!matches!(effort, ReasoningEffort::Custom(_)))
+                        .then(|| format!(r#"{key}="{effort}""#))
+                }
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            yolo,
+            search,
+            model: model.map(str::to_owned),
+            config,
+        })
+    }
+
+    fn args(&self) -> impl Iterator<Item = &str> {
+        self.yolo
+            .then_some(YOLO_FLAG)
+            .into_iter()
+            .chain(self.search.then_some("--search"))
+            .chain(
+                self.model
+                    .as_deref()
+                    .into_iter()
+                    .flat_map(|model| ["--model", model]),
+            )
+            .chain(
+                self.config
+                    .iter()
+                    .flat_map(|entry| [CONFIG_FLAG, entry.as_str()]),
+            )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct StartupContext<'a> {
+    pub(crate) codex_home: &'a Path,
+    pub(crate) overrides: &'a [(String, toml::Value)],
+    pub(crate) explicit_remote: bool,
+    pub(crate) workload_identity: bool,
+    pub(crate) custom_loader: bool,
+    pub(crate) explicit_exec_server: bool,
+}
+
 impl crate::Cli {
+    /// Verify both homes before selecting a config, credential store or server.
+    pub(crate) fn validate_rex_resume_homes(
+        &self,
+        codex_home: &Path,
+    ) -> std::io::Result<Option<RexHomes>> {
+        let homes_mismatch = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Rex pane homes must match both CODEX_HOME and CODEX_AUTH_HOME and use --no-daemon. Reopen with the original Codex launcher.",
+            )
+        };
+        let (codex, auth) = match (&self.rex_codex_home, &self.rex_codex_auth_home) {
+            (None, None) => return Ok(None),
+            (Some(codex), Some(auth)) => (codex, auth),
+            _ => return Err(homes_mismatch()),
+        };
+        if !self.no_daemon
+            || self.cloud.enabled
+            || !is_exact_home(OsStr::new(codex), codex_home)
+            || std::env::var_os("CODEX_HOME").as_deref() != Some(OsStr::new(codex))
+            || std::env::var_os("CODEX_AUTH_HOME").as_deref() != Some(OsStr::new(auth))
+        {
+            return Err(homes_mismatch());
+        }
+        let auth_home = find_auth_home_for_path(codex_home)?;
+        if !is_exact_home(OsStr::new(auth), auth_home.as_path()) {
+            return Err(homes_mismatch());
+        }
+        Ok(Some(RexHomes {
+            codex: codex.clone(),
+            auth: auth.clone(),
+        }))
+    }
+
     /// Use the same canonical executable the CLI retained for daemon management.
     pub fn configure_terminal_resume(&mut self, token: Option<String>) {
         self.terminal_resume = token
             .filter(|_| crate::terminal_capabilities::can_report_program_resume())
             .and_then(|token| {
-                Launch::new(token, self.daemon_cli_executable.as_ref()?, self.no_daemon)
+                let mut launch =
+                    Launch::new(token, self.daemon_cli_executable.as_ref()?, self.no_daemon)?;
+                launch.rex = terminal_info().name == TerminalName::Rex;
+                Some(launch)
             });
+    }
+
+    pub(crate) fn prepare_terminal_resume(
+        &mut self,
+        context: StartupContext<'_>,
+        rex_homes: Option<RexHomes>,
+    ) {
+        let Some(mut launch) = self.terminal_resume.take() else {
+            return;
+        };
+        if let Some(homes) = rex_homes.filter(|_| launch.rex) {
+            launch.rex_homes = Some(homes);
+        } else if !launch.allows_default_home(
+            context.codex_home,
+            dirs::home_dir().as_deref(),
+            std::env::var_os("CODEX_HOME")
+                .filter(|path| !path.is_empty())
+                .as_deref(),
+            std::env::var_os("CODEX_AUTH_HOME")
+                .filter(|path| !path.is_empty())
+                .as_deref(),
+        ) {
+            return;
+        }
+        self.terminal_resume = self.eligible_terminal_launch(launch, &context);
+    }
+
+    fn eligible_terminal_launch(
+        &self,
+        mut launch: Launch,
+        context: &StartupContext<'_>,
+    ) -> Option<Launch> {
+        // These launch settings cannot be reconstructed by the reported command.
+        if context.explicit_remote
+            || context.workload_identity
+            || context.custom_loader
+            || context.explicit_exec_server
+            || self.oss
+            || self.config_profile_v2.is_some()
+            || self.sandbox_mode.is_some()
+            || self.approval_policy.is_some()
+            || self.initial_approval_preset.is_some()
+            || !self.add_dir.is_empty()
+            || self.strict_config
+            || self.bypass_hook_trust
+        {
+            return None;
+        }
+
+        let yolo = self.dangerously_bypass_approvals_and_sandbox;
+        if yolo || launch.rex_homes.is_some() {
+            if !launch.rex {
+                return None;
+            }
+            launch.rex_options = Some(RexOptions::new(
+                yolo,
+                self.web_search,
+                self.model.as_deref(),
+                context.overrides,
+            )?);
+        } else if self.web_search || !context.overrides.is_empty() {
+            return None;
+        }
+        Some(launch)
     }
 }
 
-/// A restored shell may lose a command-local CODEX_HOME assignment. The default
-/// directory can itself be a symlink, while explicit overrides are canonicalized.
-pub(crate) fn uses_default_home(codex_home: &Path, user_home: &Path) -> bool {
+impl Launch {
+    fn allows_default_home(
+        &self,
+        codex_home: &Path,
+        user_home: Option<&Path>,
+        codex_home_override: Option<&OsStr>,
+        auth_home_override: Option<&OsStr>,
+    ) -> bool {
+        // An assignment visible only in this process cannot establish Rex's pane environment.
+        auth_home_override.is_none()
+            && (!self.rex || codex_home_override.is_none())
+            && user_home.is_some_and(|home| uses_default_home(codex_home, home))
+    }
+}
+
+fn is_exact_home(reported: &OsStr, resolved: &Path) -> bool {
+    reported == resolved.as_os_str()
+        && resolved.is_absolute()
+        && reported
+            .to_str()
+            .is_some_and(|path| !path.chars().any(char::is_control))
+}
+
+fn uses_default_home(codex_home: &Path, user_home: &Path) -> bool {
     let default = user_home.join(".codex");
     default == codex_home || dunce::canonicalize(default).is_ok_and(|path| path == codex_home)
 }
@@ -92,7 +346,7 @@ impl WriteAccess {
 
     // Exclude project installations and known write grants. The terminal must
     // still verify file identity when it restores the pane after Codex exits.
-    fn allows_installation(&self, exe: &Path) -> Option<()> {
+    fn allows_installation(&self, exe: &Path, explicit_yolo: bool) -> Option<()> {
         let cwd = std::fs::canonicalize(self.server.cwd.to_abs_path().ok()?).ok()?;
         let project = codex_git_utils::get_git_repo_root(&cwd);
         if exe.starts_with(project.as_deref().unwrap_or(&cwd)) {
@@ -106,6 +360,11 @@ impl WriteAccess {
             {
                 return None;
             }
+        }
+        // The user explicitly gave this launch full access. The terminal still
+        // has to accept its YOLO flag and the selected native executable.
+        if explicit_yolo {
+            return Some(());
         }
         for profile in std::iter::once(&self.server.profile).chain(&self.local) {
             let policy = profile.file_system_sandbox_policy();
@@ -155,7 +414,16 @@ impl Reporter {
     pub(super) fn update_from_app(&mut self, app: &super::App, writer: &mut impl Write) {
         let mut grants = Vec::new();
         let parent = app.terminal_resume_candidate().and_then(|parent| {
-            grants.push(WriteAccess::for_session(parent)?);
+            let primary_grant = WriteAccess::for_session(parent)?;
+            if self.launch.is_yolo()
+                && (primary_grant.local.is_some()
+                    || primary_grant.server.profile != PermissionProfile::Disabled
+                    || primary_grant.server.policy != AskForApproval::Never
+                    || parent.approval_policy != AskForApproval::Never)
+            {
+                return None;
+            }
+            grants.push(primary_grant);
             // A side chat can have wider write access than its parent.
             for id in app.threads.side_threads.keys() {
                 let channel = app.threads.thread_event_channels.get(id)?;
@@ -189,6 +457,7 @@ impl Reporter {
             self.probe = self.path.clone().map(|path| {
                 let executable = self.launch.executable.clone();
                 let grants = self.grants.clone();
+                let yolo = self.launch.is_yolo();
                 Box::pin(async move {
                     // A blank composer needs just one check. Once the first
                     // turn or rename arrives the writer may still be flushing.
@@ -199,9 +468,14 @@ impl Reporter {
                             .is_ok_and(crate::app::is_saved_rollout)
                         {
                             return tokio::task::spawn_blocking(move || {
-                                grants
-                                    .iter()
-                                    .all(|g| g.allows_installation(executable.as_path()).is_some())
+                                grants.iter().enumerate().all(|(index, grant)| {
+                                    grant
+                                        .allows_installation(
+                                            executable.as_path(),
+                                            yolo && index == 0,
+                                        )
+                                        .is_some()
+                                })
                             })
                             .await
                             .unwrap_or(false);
@@ -249,7 +523,14 @@ impl Reporter {
             body.push_str("argv=");
             STANDARD.encode_string(exe.as_os_str().as_encoded_bytes(), &mut body);
             let flag = self.launch.no_daemon.then_some("--no-daemon");
-            for arg in ["resume", &id].into_iter().chain(flag) {
+            let homes = self.launch.rex_homes.iter().flat_map(RexHomes::args);
+            let options = self.launch.rex_options.iter().flat_map(RexOptions::args);
+            for arg in ["resume", &id]
+                .into_iter()
+                .chain(flag)
+                .chain(homes)
+                .chain(options)
+            {
                 body.push(',');
                 STANDARD.encode_string(arg, &mut body);
             }
