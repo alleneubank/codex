@@ -274,6 +274,8 @@ pub(crate) struct ThreadInputState {
     pub(crate) recovered_answers: bool,
     /// Reconcile delivery against resumed history after recovery or an idle thread switch.
     pub(crate) reconnect_pending: bool,
+    /// `None` when the thread had no server-confirmed permissions at capture.
+    pub(crate) queued_under: Option<crate::session_state::QueuedPermissions>,
     pub(super) user_turn_pending_start: bool,
     pub(super) pending_user_message_client_id: Option<String>,
     pub(super) submit_pending_steers_after_interrupt: bool,
