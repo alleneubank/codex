@@ -31,7 +31,7 @@ async fn archived_thread_notice_blocks_input_and_unarchives_with_draft() -> Resu
         app.enqueue_primary_thread_session(started.session, started.turns)
             .await?;
         app.chat_widget.insert_str("Background draft");
-        let background_input = app.chat_widget.capture_thread_input_state().unwrap();
+        let mut background_input = app.chat_widget.capture_thread_input_state().unwrap();
         let channel = ThreadEventChannel::new_with_session(
             THREAD_EVENT_CHANNEL_CAPACITY,
             test_thread_session(background_id, app.config.cwd.to_path_buf()),
@@ -148,6 +148,12 @@ async fn archived_thread_notice_blocks_input_and_unarchives_with_draft() -> Resu
             AppEvent::ResumeSessionByIdOrName(background_id.to_string()),
         ))
         .await?;
+        // The draft is saved again under the resumed background thread's confirmed permissions.
+        background_input.queued_under = app
+            .chat_widget
+            .confirmed_permissions
+            .as_deref()
+            .map(Into::into);
         assert_eq!(
             app.chat_widget.capture_thread_input_state(),
             Some(background_input)

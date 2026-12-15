@@ -1128,6 +1128,7 @@ impl ChatWidget {
                 self.pending_cloud_status,
                 Some(PendingCloudStatus::RecoveryFailed)
             ),
+            queued_under: self.queued_permissions(),
             user_turn_pending_start: queue.user_turn_pending_start,
             pending_user_message_client_id: queue.pending_user_message_client_id,
             submit_pending_steers_after_interrupt: queue.submit_pending_steers_after_interrupt,
@@ -1199,6 +1200,9 @@ impl ChatWidget {
                 || input_state
                     .as_ref()
                     .is_some_and(|state| state.agent_turn_running));
+        let permissions_changed = input_state
+            .as_ref()
+            .is_some_and(|state| state.queued_under != self.queued_permissions());
         if let Some(input_state) = input_state {
             self.restore_replayed_questions(input_state.questions);
             self.initial_user_message = input_state.initial_user_message;
@@ -1320,6 +1324,9 @@ impl ChatWidget {
         self.prune_recovered_answers();
         self.input_queue.recovered_queue &= self.input_queue.has_queued_follow_up_messages()
             || !self.input_queue.pending_steers.is_empty();
+        if permissions_changed {
+            self.hold_input_queued_under_other_permissions();
+        }
         let effort = self.effective_reasoning_effort();
         self.bottom_pane
             .set_active_reasoning_effort_baseline(effort.as_ref());
@@ -1339,6 +1346,24 @@ impl ChatWidget {
         }
         self.refresh_pending_input_preview();
         self.request_redraw();
+    }
+
+    fn queued_permissions(&self) -> Option<crate::session_state::QueuedPermissions> {
+        self.confirmed_permissions.as_deref().map(Into::into)
+    }
+
+    /// Keep restored input queued until the user sends it under the thread's current permissions.
+    fn hold_input_queued_under_other_permissions(&mut self) {
+        let has_input = self.input_queue.has_queued_follow_up_messages()
+            || !self.input_queue.pending_steers.is_empty();
+        if !has_input || self.input_queue.recovered_queue {
+            return;
+        }
+        self.input_queue.recovered_queue = true;
+        self.add_error_message(
+            "Permissions changed since these messages were queued. Check /permissions before sending."
+                .into(),
+        );
     }
 
     pub(crate) fn pause_input_for_resume_handoff(&mut self) -> std::sync::Arc<()> {

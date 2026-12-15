@@ -42,6 +42,29 @@ pub(crate) struct ConfirmedPermissions {
     pub(crate) roots: Vec<PathUri>,
 }
 
+/// The server-confirmed permissions that saved input was queued under.
+///
+/// Saved input is sent automatically only into a thread whose confirmed permissions still equal
+/// these. Both sides come from server snapshots, so local config constraints cannot mask a change.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct QueuedPermissions {
+    profile: PermissionProfile,
+    active: Option<ActivePermissionProfile>,
+    policy: AskForApproval,
+    reviewer: ApprovalsReviewer,
+}
+
+impl From<&ConfirmedPermissions> for QueuedPermissions {
+    fn from(confirmed: &ConfirmedPermissions) -> Self {
+        Self {
+            profile: confirmed.profile.clone(),
+            active: confirmed.active.clone(),
+            policy: confirmed.policy,
+            reviewer: confirmed.reviewer,
+        }
+    }
+}
+
 impl ConfirmedPermissions {
     pub(crate) fn approval_label(&self) -> String {
         if self.policy == AskForApproval::OnRequest {
