@@ -200,6 +200,15 @@ async fn external_writer_fork_opens_editable_thread_without_taking_source_lease(
     assert!(matches!(event, AppEvent::ForkCurrentSession { name: None }));
     Box::pin(app.handle_event(&mut tui, &mut server, event)).await?;
 
+    // The input moved to the fork, so it is now saved under the fork's confirmed permissions.
+    let mut retained_input = retained_input;
+    if let Some(input) = retained_input.as_mut() {
+        input.queued_under = app
+            .chat_widget
+            .confirmed_permissions
+            .as_deref()
+            .map(Into::into);
+    }
     assert_eq!(app.chat_widget.capture_thread_input_state(), retained_input);
     assert_ne!(app.chat_widget.thread_id(), Some(thread_id));
     assert!(!app.chat_widget.is_external_writer_view());

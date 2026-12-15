@@ -69,6 +69,17 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
         if legacy_preset {
             thread_session.active_permission_profile = Some(ActivePermissionProfile::read_only());
         }
+        thread_session.confirmed_permissions =
+            Some(Arc::new(crate::session_state::ConfirmedPermissions {
+                block_directory_fork: false,
+                profile: PermissionProfile::read_only(),
+                // A legacy preset is applied locally. The server never confirmed it by name.
+                active: None,
+                policy: AskForApproval::OnRequest,
+                reviewer: ApprovalsReviewer::User,
+                cwd: thread_session.cwd.clone(),
+                roots: Vec::new(),
+            }));
         app.ensure_thread_channel(id)
             .store
             .lock()
@@ -142,11 +153,17 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                 id: "input-1".into(), client_id: None, content: vec![UserInput::Text { text: "only once".into(), text_elements: Vec::new() }],
             }])]
         });
+        // The server shares this host's path syntax, which the resumed cwd uses.
+        let server_platform = if cfg!(windows) {
+            "windows"
+        } else {
+            std::env::consts::OS
+        };
         let server = tokio::spawn(async move {
             let mut methods = Vec::new();
             for attempt in 0..2 {
                 let (stream, _) = listener.accept().await?;
-                methods.extend(serve_reconnect_requests(tokio_tungstenite::accept_async(stream).await?, Some("windows"), |request| std::future::ready(match request.method.as_str() {
+                methods.extend(serve_reconnect_requests(tokio_tungstenite::accept_async(stream).await?, Some(server_platform), |request| std::future::ready(match request.method.as_str() {
                     "thread/resume" if attempt == 0 => Some(json!({"error": {"code": resume_error_code, "message":
                         if resume_error_code == -32600 {
                             format!("thread {id} is closing; retry thread/resume after the thread is closed")
@@ -448,7 +465,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
         );
         assert_eq!(
             app.workspace_command_runner.as_ref().unwrap().platform(),
-            crate::workspace_command::WorkspaceCommandPlatform::Windows
+            crate::workspace_command::WorkspaceCommandPlatform::current()
         );
         assert!(!app.reconnect.offline);
         assert!(!app.thread_unavailable(id));
@@ -552,9 +569,14 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
         } else if legacy_preset {
             assert!(!app.chat_widget.maybe_send_next_queued_input());
             assert!(app.chat_widget.has_queued_follow_up_messages());
-            assert_snapshot!(history.lines().find(|line| line.contains("Check /permissions")).unwrap(), @"■ The server did not confirm your permission change. Check /permissions before sending.");
+            assert_snapshot!(history.lines().find(|line| line.contains("did not confirm")).unwrap(), @"■ The server did not confirm your permission change. Check /permissions before sending.");
         } else if recovered_queue {
-            assert!(!app.chat_widget.has_queued_follow_up_messages());
+            // The server widened read-only, on-request settings to full access while offline.
+            assert!(!app.chat_widget.maybe_send_next_queued_input());
+            assert!(app.chat_widget.has_queued_follow_up_messages());
+            assert!(history.contains(
+                "Permissions changed since these messages were queued. Check /permissions before sending."
+            ));
             assert_snapshot!(
                 "restored_conversation",
                 render_bottom_popup(&app.chat_widget, /*width*/ 80)
@@ -587,7 +609,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                 .iter()
                 .filter(|method| *method == "turn/start")
                 .count(),
-            usize::from(!edit_offline && !legacy_preset)
+            usize::from(!recovered_queue)
         );
     }
     Ok(())
@@ -752,6 +774,169 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
             .count(),
         1
     );
+    Ok(())
+}
+
+/// Saved input runs automatically only under the server-confirmed permissions it was queued under.
+///
+/// The local config only allows read-only, so converting the resumed settings through it would
+/// keep read-only and hide the change. Saved input on the displayed thread and on an offscreen
+/// thread is held alike, and the server's wider settings are still adopted.
+#[tokio::test]
+async fn reconnect_holds_saved_input_queued_under_other_permissions() -> Result<()> {
+    for offscreen in [false, true] {
+        let (mut app, mut events, _) = make_test_app_with_channels().await;
+        let primary = ThreadId::new();
+        let displayed = ThreadId::new();
+        let cwd = app.config.cwd.to_path_buf();
+        app.config.permissions =
+            crate::legacy_core::config::Permissions::from_approval_and_profile(
+                codex_config::Constrained::allow_any(AskForApproval::Never.to_core()),
+                codex_config::Constrained::allow_only(PermissionProfile::read_only()),
+            )?;
+        app.bind_task_root(primary);
+        app.bind_thread_view(Some(displayed));
+        let session_for = |id| {
+            let mut session = test_thread_session(id, cwd.clone());
+            session.confirmed_permissions =
+                Some(Arc::new(crate::session_state::ConfirmedPermissions {
+                    block_directory_fork: false,
+                    profile: PermissionProfile::read_only(),
+                    active: None,
+                    policy: AskForApproval::Never,
+                    reviewer: ApprovalsReviewer::User,
+                    cwd: session.cwd.clone(),
+                    roots: Vec::new(),
+                }));
+            session
+        };
+        for id in [primary, displayed] {
+            app.ensure_thread_channel(id)
+                .store
+                .lock()
+                .await
+                .set_session(session_for(id), Vec::new());
+        }
+        app.upsert_agent_picker_thread(
+            primary, /*agent_nickname*/ None, /*agent_role*/ None,
+            /*is_closed*/ false,
+        );
+        let queue_input = |app: &mut App| {
+            app.chat_widget
+                .set_queue_autosend_suppressed(/*suppressed*/ true);
+            app.chat_widget
+                .restore_user_message_to_composer("queued input".into());
+            app.chat_widget
+                .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert!(app.chat_widget.has_queued_follow_up_messages());
+        };
+        if offscreen {
+            app.chat_widget.handle_thread_session(session_for(primary));
+            queue_input(&mut app);
+            let saved = app.chat_widget.capture_thread_input_state();
+            app.ensure_thread_channel(primary)
+                .store
+                .lock()
+                .await
+                .input_state = saved;
+            app.chat_widget.restore_thread_input_state(
+                /*input_state*/ None,
+                ThreadInputStateRestoreMode {
+                    preserve_in_flight_turn: false,
+                },
+            );
+            app.chat_widget
+                .set_queue_autosend_suppressed(/*suppressed*/ false);
+            app.chat_widget
+                .handle_thread_session(session_for(displayed));
+        } else {
+            app.chat_widget
+                .handle_thread_session(session_for(displayed));
+            queue_input(&mut app);
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        app.app_server_target = AppServerTarget::Remote {
+            endpoint: crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?,
+        };
+        let server_cwd = cwd.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            serve_reconnect_requests(tokio_tungstenite::accept_async(stream).await?, /*platform_os*/ None, |request| {
+                let id = request.params.as_ref().and_then(|params| params["threadId"].as_str());
+                let thread = |id: &str| json!({
+                    "id": id, "sessionId": id, "preview": "task", "ephemeral": false,
+                    "modelProvider": "test-provider", "createdAt": 1, "updatedAt": 2,
+                    "status": {"type": "idle"}, "cwd": server_cwd, "cliVersion": "0.0.0",
+                    "source": "cli", "turns": []
+                });
+                std::future::ready(Some(match request.method.as_str() {
+                    // Another client widened both threads to unnamed full access while offline.
+                    "thread/resume" => json!({"result": {"thread": thread(id.unwrap()),
+                        "model": "gpt-test", "modelProvider": "test-provider", "cwd": server_cwd,
+                        "approvalPolicy": "never", "approvalsReviewer": "user",
+                        "sandbox": {"type": "dangerFullAccess"}, "reasoningEffort": null}}),
+                    "thread/read" => json!({"result": {"thread": thread(id.unwrap())}}),
+                    "turn/start" => json!({"result": {"turn": {"id": "fresh", "items": [], "status": "inProgress"}}}),
+                    "thread/list" | "thread/loaded/list" =>
+                        json!({"result": {"data": [], "nextCursor": null}}),
+                    "thread/goal/get" => json!({"result": {"goal": null}}),
+                    method => panic!("unexpected reconnect request: {method}"),
+                }))
+            })
+            .await
+        });
+        let mut session = crate::start_embedded_app_server_for_picker(&app.config).await?;
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        app.begin_reconnect();
+        let connected = app.prepare_reconnect(&session).await?;
+        app.finish_reconnect(
+            &mut tui,
+            &mut session,
+            &mut events,
+            connected,
+            CODEX_CLI_VERSION,
+        )
+        .await?;
+        if offscreen {
+            app.select_agent_thread(&mut tui, &mut session, primary)
+                .await?;
+            assert!(!app.thread_unavailable(primary));
+        }
+        assert_eq!(
+            app.chat_widget
+                .config_ref()
+                .permissions
+                .permission_profile(),
+            &PermissionProfile::Disabled,
+            "offscreen={offscreen}"
+        );
+        assert!(
+            app.chat_widget.has_queued_follow_up_messages(),
+            "offscreen={offscreen}"
+        );
+        assert!(!app.chat_widget.maybe_send_next_queued_input());
+        let history = drain_history(&mut app, &mut tui, &mut session, &mut events).await?;
+        assert!(
+            history.contains(
+                "Permissions changed since these messages were queued. Check /permissions before sending."
+            ),
+            "offscreen={offscreen}: {history}"
+        );
+        while let Ok(event) = events.try_recv() {
+            app.handle_event(&mut tui, &mut session, event).await?;
+        }
+        session.shutdown().await?;
+        let methods = server.await??;
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| *method == "turn/start")
+                .count(),
+            0,
+            "offscreen={offscreen}"
+        );
+    }
     Ok(())
 }
 

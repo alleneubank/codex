@@ -3115,6 +3115,7 @@ async fn restore_thread_input_state_applies_running_state_policy() {
         recovered_queue: false,
         recovered_answers: false,
         reconnect_pending: false,
+        queued_under: chat.confirmed_permissions.as_deref().map(Into::into),
         user_turn_pending_start: true,
         pending_user_message_client_id: None,
         submit_pending_steers_after_interrupt: true,
