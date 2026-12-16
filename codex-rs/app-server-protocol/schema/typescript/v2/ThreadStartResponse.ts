@@ -22,4 +22,9 @@ approvalsReviewer: ApprovalsReviewer, /**
  * Legacy sandbox policy retained for compatibility. Experimental clients
  * should prefer `activePermissionProfile` for profile provenance.
  */
-sandbox: SandboxPolicy, reasoningEffort: ReasoningEffort | null};
+sandbox: SandboxPolicy, /**
+ * Identity of the thread's resolved filesystem and network permissions, cwd, environments
+ * and workspace roots, including profile-owned roots. Equal values from one server build mean
+ * equal scope; compare only for equality. Absent from older servers.
+ */
+permissionScope: string | null, reasoningEffort: ReasoningEffort | null};

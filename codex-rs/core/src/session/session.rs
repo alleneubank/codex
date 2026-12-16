@@ -323,6 +323,9 @@ impl SessionConfiguration {
             service_tier: self.step_settings.service_tier.clone(),
             approval_policy: self.step_settings.approval_policy.value(),
             approvals_reviewer: self.step_settings.approvals_reviewer,
+            requested_approvals_reviewer: self
+                .original_config_do_not_use
+                .requested_approvals_reviewer,
             permission_profile: self.effective_permission_profile(&environment_selections),
             full_access: codex_protocol::protocol::has_full_access(
                 self.step_settings.approval_policy.value(),

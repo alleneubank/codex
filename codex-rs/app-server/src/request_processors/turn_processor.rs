@@ -2,6 +2,7 @@ use super::thread_input::can_accept_direct_input;
 use super::thread_input::ensure_direct_input_allowed;
 use super::*;
 use chrono::Utc;
+use codex_app_server_protocol::AppliedThreadPermissions;
 use codex_app_server_protocol::FunctionCallOutputKind;
 use codex_app_server_protocol::ImageReference as V2ImageReference;
 use codex_app_server_protocol::ThreadEnvironmentAttachParams;
@@ -1245,6 +1246,7 @@ impl TurnRequestProcessor {
             )
             .await?;
 
+        let mut applied_permissions = None;
         if thread_settings != codex_protocol::protocol::ThreadSettingsOverrides::default() {
             let (reply, outcome) = oneshot::channel();
             self.submit_core_op(
@@ -1257,16 +1259,25 @@ impl TurnRequestProcessor {
             )
             .await
             .map_err(|err| internal_error(format!("failed to update thread settings: {err}")))?;
-            outcome
+            let applied = outcome
                 .await
                 .map_err(|_| internal_error("thread settings operation ended before replying"))?
                 .map_err(|err| match err.details() {
                     CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
                     _ => internal_error(format!("failed to update thread settings: {err}")),
                 })?;
+            applied_permissions = Some(AppliedThreadPermissions {
+                approval_policy: applied.approval_policy.into(),
+                approvals_reviewer: applied.approvals_reviewer.into(),
+                requested_approvals_reviewer: applied.requested_approvals_reviewer.into(),
+                active_permission_profile: applied.active_permission_profile.map(Into::into),
+                permission_scope: applied.permission_scope,
+            });
         }
 
-        Ok(ThreadSettingsUpdateResponse {})
+        Ok(ThreadSettingsUpdateResponse {
+            applied_permissions,
+        })
     }
 
     async fn thread_inject_items_response_inner(
