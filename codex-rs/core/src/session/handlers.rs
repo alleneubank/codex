@@ -980,6 +980,11 @@ pub(super) async fn submission_loop(
                     };
                     match thread_settings::update(&sess, thread_settings, reply.is_some()).await {
                         Ok(commit) => {
+                            // Built from this commit, so a concurrent update cannot leak into it.
+                            let applied = commit
+                                .configuration
+                                .thread_config_snapshot(commit.configuration.environments.clone())
+                                .applied_settings();
                             match (reply, commit.host_acceptance) {
                                 (Some(mut reply), Some(acceptance)) => {
                                     // Leave the submission loop free to process interrupts.
@@ -987,11 +992,13 @@ pub(super) async fn submission_loop(
                                         tokio::select! {
                                             _ = reply.closed() => {}
                                             result = acceptance => {
-                                                let result = result.map_err(|error| {
-                                                    CodexErr::from(std::io::Error::other(format!(
-                                                        "service tier committed locally; host acceptance unconfirmed: {error}"
-                                                    )))
-                                                });
+                                                let result = result
+                                                    .map(|()| applied)
+                                                    .map_err(|error| {
+                                                        CodexErr::from(std::io::Error::other(format!(
+                                                            "service tier committed locally; host acceptance unconfirmed: {error}"
+                                                        )))
+                                                    });
                                                 let _ = reply.send(result);
                                             }
                                         }
@@ -999,7 +1006,7 @@ pub(super) async fn submission_loop(
                                 }
                                 (Some(reply), None) => {
                                     // The caller may hold a lock its event consumer needs.
-                                    let _ = reply.send(Ok(()));
+                                    let _ = reply.send(Ok(applied));
                                 }
                                 (None, _) => {}
                             }

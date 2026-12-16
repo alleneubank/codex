@@ -168,6 +168,7 @@ pub(super) fn sample_thread_start_response(
         approvals_reviewer: AppServerApprovalsReviewer::User,
         sandbox: AppServerSandboxPolicy::DangerFullAccess,
         active_permission_profile: None,
+        permission_scope: None,
         reasoning_effort: None,
         multi_agent_mode: Default::default(),
     })
@@ -234,6 +235,7 @@ pub(super) fn sample_thread_resume_response_with_source(
         approvals_reviewer: AppServerApprovalsReviewer::User,
         sandbox: AppServerSandboxPolicy::DangerFullAccess,
         active_permission_profile: None,
+        permission_scope: None,
         reasoning_effort: None,
         collaboration_mode: None,
         multi_agent_mode: Default::default(),

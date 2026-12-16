@@ -1049,3 +1049,181 @@ async fn thread_settings_update_preserves_session_profiles() -> Result<()> {
     }
     Ok(())
 }
+
+/// The scope identity names the resolved permissions and roots, so clients can tell whether
+/// input written under one snapshot would run with the same access under another.
+#[tokio::test]
+async fn permission_scope_identifies_the_resolved_roots() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let codex_home = TempDir::new()?;
+    let cwd = TempDir::new()?;
+    let other_cwd = TempDir::new()?;
+    let profile_root = TempDir::new()?;
+    let wider_profile_root = TempDir::new()?;
+    write_profile_root_config(codex_home.path(), &server.uri(), profile_root.path())?;
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized_with_timeout(DEFAULT_TIMEOUT)
+        .await?;
+    let request_id = mcp
+        .send_thread_start_request(ThreadStartParams {
+            cwd: Some(cwd.path().to_string_lossy().into_owned()),
+            model: Some("mock-model".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    let started: ThreadStartResponse =
+        timeout(DEFAULT_TIMEOUT, mcp.read_response(request_id)).await??;
+    let thread_id = started.thread.id.clone();
+    let started_scope = started
+        .permission_scope
+        .context("thread/start should publish a permission scope")?;
+
+    // A change that leaves access alone keeps the identity, in the response and the snapshot.
+    let unchanged = update_permissions(
+        &mut mcp,
+        ThreadSettingsUpdateParams {
+            thread_id: thread_id.clone(),
+            approval_policy: Some(AskForApproval::Never),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(unchanged.permission_scope, started_scope);
+    assert_eq!(unchanged.approval_policy, AskForApproval::Never);
+    assert_eq!(unchanged.approvals_reviewer, ApprovalsReviewer::User);
+    assert_eq!(
+        unchanged.requested_approvals_reviewer,
+        ApprovalsReviewer::User
+    );
+    let snapshot = read_thread_settings_updated(&mut mcp).await?;
+    assert_eq!(
+        snapshot.thread_settings.permission_scope.as_deref(),
+        Some(started_scope.as_str())
+    );
+
+    // Moving the runtime root changes it.
+    let moved = update_permissions(
+        &mut mcp,
+        ThreadSettingsUpdateParams {
+            thread_id: thread_id.clone(),
+            cwd: Some(other_cwd.path().to_path_buf()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_ne!(moved.permission_scope, started_scope);
+    let snapshot = read_thread_settings_updated(&mut mcp).await?;
+    assert_eq!(
+        snapshot.thread_settings.permission_scope.as_deref(),
+        Some(moved.permission_scope.as_str())
+    );
+
+    // Widening only the profile's own roots keeps the profile id but changes the identity.
+    write_profile_root_config(codex_home.path(), &server.uri(), wider_profile_root.path())?;
+    let widened = update_permissions(
+        &mut mcp,
+        ThreadSettingsUpdateParams {
+            thread_id: thread_id.clone(),
+            permissions: Some("dev".to_string()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(
+        widened
+            .active_permission_profile
+            .as_ref()
+            .map(|profile| profile.id.as_str()),
+        Some("dev")
+    );
+    assert_ne!(widened.permission_scope, moved.permission_scope);
+    let snapshot = read_thread_settings_updated(&mut mcp).await?;
+    assert_eq!(
+        snapshot.thread_settings.permission_scope.as_deref(),
+        Some(widened.permission_scope.as_str())
+    );
+
+    // A fork reports the reviewer it was asked for beside the one in effect. Forking needs a
+    // saved turn.
+    responses::mount_sse_once(
+        &server,
+        responses::sse(vec![
+            responses::ev_response_created("resp-1"),
+            responses::ev_assistant_message("msg-1", "done"),
+            responses::ev_completed("resp-1"),
+        ]),
+    )
+    .await;
+    start_text_turn(&mut mcp, thread_id.clone()).await?;
+    timeout(
+        DEFAULT_TIMEOUT,
+        mcp.read_stream_until_notification_message("turn/completed"),
+    )
+    .await??;
+    let request_id = mcp
+        .send_thread_fork_request(ThreadForkParams {
+            thread_id,
+            ..Default::default()
+        })
+        .await?;
+    let forked: ThreadForkResponse =
+        timeout(DEFAULT_TIMEOUT, mcp.read_response(request_id)).await??;
+    assert_eq!(
+        forked.requested_approvals_reviewer,
+        Some(ApprovalsReviewer::User)
+    );
+    assert!(forked.permission_scope.is_some());
+    Ok(())
+}
+
+async fn update_permissions(
+    mcp: &mut TestAppServer,
+    params: ThreadSettingsUpdateParams,
+) -> Result<codex_app_server_protocol::AppliedThreadPermissions> {
+    let request_id = mcp.send_thread_settings_update_request(params).await?;
+    let response: ThreadSettingsUpdateResponse =
+        timeout(DEFAULT_TIMEOUT, mcp.read_response(request_id)).await??;
+    response
+        .applied_permissions
+        .context("an applied update should report its permissions")
+}
+
+fn write_profile_root_config(
+    codex_home: &std::path::Path,
+    server_uri: &str,
+    profile_root: &std::path::Path,
+) -> std::io::Result<()> {
+    let profile_root = profile_root
+        .display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    std::fs::write(
+        codex_home.join("config.toml"),
+        format!(
+            r#"
+model = "mock-model"
+default_permissions = "dev"
+model_provider = "mock_provider"
+
+[model_providers.mock_provider]
+name = "Mock provider for test"
+base_url = "{server_uri}/v1"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+supports_websockets = false
+
+[permissions.dev.workspace_roots]
+"{profile_root}" = true
+
+[permissions.dev.filesystem]
+":root" = "read"
+
+[permissions.dev.filesystem.":workspace_roots"]
+"." = "write"
+"#
+        ),
+    )
+}

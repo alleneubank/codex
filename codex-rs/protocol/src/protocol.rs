@@ -790,9 +790,10 @@ pub enum Op {
     ThreadSettings {
         /// Sparse thread-settings overrides to apply.
         thread_settings: ThreadSettingsOverrides,
-        /// When present, report validation errors here instead of emitting an error event.
-        /// Successful updates still emit `ThreadSettingsApplied` for all callers.
-        reply: Option<oneshot::Sender<CodexResult<()>>>,
+        /// When present, report validation errors here instead of emitting an error event,
+        /// and report what this update committed on success. Successful updates still emit
+        /// `ThreadSettingsApplied` for all callers.
+        reply: Option<oneshot::Sender<CodexResult<AppliedThreadSettings>>>,
     },
 
     /// Replace the dynamic tool catalog without starting a turn.
@@ -2590,6 +2591,22 @@ pub struct SpawnServiceTierOverride {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub inherited_service_tier: Option<String>,
+}
+
+/// The permissions one accepted thread-settings update committed, for the caller that sent it.
+///
+/// Notifications are built later from the thread's then-current settings and can include another
+/// caller's change; this value comes from the same commit as the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedThreadSettings {
+    pub approval_policy: AskForApproval,
+    /// The reviewer in effect after managed policy resolved the selection for the thread's model.
+    pub approvals_reviewer: ApprovalsReviewer,
+    /// The reviewer the thread's settings select, before managed policy resolution.
+    pub requested_approvals_reviewer: ApprovalsReviewer,
+    pub active_permission_profile: Option<ActivePermissionProfile>,
+    /// Identity of the resolved filesystem and network permissions, cwd, environments and roots.
+    pub permission_scope: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]

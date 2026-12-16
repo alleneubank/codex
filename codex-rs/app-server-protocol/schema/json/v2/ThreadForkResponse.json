@@ -3507,6 +3507,13 @@
     "modelProvider": {
       "type": "string"
     },
+    "permissionScope": {
+      "description": "Identity of the thread's resolved filesystem and network permissions, cwd, environments and workspace roots, including profile-owned roots. Equal values from one server build mean equal scope; compare only for equality. Absent from older servers.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "reasoningEffort": {
       "anyOf": [
         {
@@ -3516,6 +3523,17 @@
           "type": "null"
         }
       ]
+    },
+    "requestedApprovalsReviewer": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ApprovalsReviewer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The reviewer the forked thread's settings select, before managed policy resolves `approvalsReviewer` for its model. Absent from older servers."
     },
     "sandbox": {
       "allOf": [

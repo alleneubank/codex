@@ -84,6 +84,7 @@ pub(super) fn thread_settings_from_config_snapshot(
         active_permission_profile: thread_response_active_permission_profile(
             config_snapshot.active_permission_profile.clone(),
         ),
+        permission_scope: Some(config_snapshot.permission_scope()),
         model: config_snapshot.model.clone(),
         model_provider: config_snapshot.model_provider_id.clone(),
         service_tier: config_snapshot.service_tier.clone(),

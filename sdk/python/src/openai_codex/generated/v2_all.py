@@ -8049,6 +8049,37 @@ class ApplicationStorageRequirements(BaseModel):
     ] = None
 
 
+class AppliedThreadPermissions(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    active_permission_profile: Annotated[
+        ActivePermissionProfile | None, Field(alias="activePermissionProfile")
+    ] = None
+    approval_policy: Annotated[AskForApproval, Field(alias="approvalPolicy")]
+    approvals_reviewer: Annotated[
+        ApprovalsReviewer,
+        Field(
+            alias="approvalsReviewer",
+            description="The reviewer in effect for the thread's current model.",
+        ),
+    ]
+    permission_scope: Annotated[
+        str,
+        Field(
+            alias="permissionScope",
+            description="Same identity as `ThreadSettings.permissionScope`.",
+        ),
+    ]
+    requested_approvals_reviewer: Annotated[
+        ApprovalsReviewer,
+        Field(
+            alias="requestedApprovalsReviewer",
+            description="The reviewer the thread's settings select, before managed policy resolution.",
+        ),
+    ]
+
+
 class AppsConfig(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -12155,6 +12186,13 @@ class ThreadSettings(BaseModel):
     effort: ReasoningEffort | None = None
     model: str
     model_provider: Annotated[str, Field(alias="modelProvider")]
+    permission_scope: Annotated[
+        str | None,
+        Field(
+            alias="permissionScope",
+            description="Identity of the thread's resolved filesystem and network permissions, cwd, environments and workspace roots, including profile-owned roots. Equal values from one server build mean equal scope; compare only for equality. Absent from older servers.",
+        ),
+    ] = None
     personality: Annotated[
         Personality | None,
         Field(
@@ -14522,7 +14560,21 @@ class ThreadForkResponse(BaseModel):
     ] = []
     model: str
     model_provider: Annotated[str, Field(alias="modelProvider")]
+    permission_scope: Annotated[
+        str | None,
+        Field(
+            alias="permissionScope",
+            description="Identity of the thread's resolved filesystem and network permissions, cwd, environments and workspace roots, including profile-owned roots. Equal values from one server build mean equal scope; compare only for equality. Absent from older servers.",
+        ),
+    ] = None
     reasoning_effort: Annotated[ReasoningEffort | None, Field(alias="reasoningEffort")] = None
+    requested_approvals_reviewer: Annotated[
+        ApprovalsReviewer | None,
+        Field(
+            alias="requestedApprovalsReviewer",
+            description="The reviewer the forked thread's settings select, before managed policy resolves `approvalsReviewer` for its model. Absent from older servers.",
+        ),
+    ] = None
     sandbox: Annotated[
         SandboxPolicy,
         Field(
@@ -14619,6 +14671,13 @@ class ThreadResumeResponse(BaseModel):
     ] = None
     model: str
     model_provider: Annotated[str, Field(alias="modelProvider")]
+    permission_scope: Annotated[
+        str | None,
+        Field(
+            alias="permissionScope",
+            description="Identity of the thread's resolved filesystem and network permissions, cwd, environments and workspace roots, including profile-owned roots. Equal values from one server build mean equal scope; compare only for equality. Absent from older servers.",
+        ),
+    ] = None
     reasoning_effort: Annotated[ReasoningEffort | None, Field(alias="reasoningEffort")] = None
     sandbox: Annotated[
         SandboxPolicy,
@@ -14701,6 +14760,13 @@ class ThreadStartResponse(BaseModel):
     ] = []
     model: str
     model_provider: Annotated[str, Field(alias="modelProvider")]
+    permission_scope: Annotated[
+        str | None,
+        Field(
+            alias="permissionScope",
+            description="Identity of the thread's resolved filesystem and network permissions, cwd, environments and workspace roots, including profile-owned roots. Equal values from one server build mean equal scope; compare only for equality. Absent from older servers.",
+        ),
+    ] = None
     reasoning_effort: Annotated[ReasoningEffort | None, Field(alias="reasoningEffort")] = None
     sandbox: Annotated[
         SandboxPolicy,

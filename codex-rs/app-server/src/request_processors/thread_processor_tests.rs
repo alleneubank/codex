@@ -998,6 +998,7 @@ mod thread_processor_behavior_tests {
             service_tier: Some("flex".to_string()),
             approval_policy: codex_protocol::protocol::AskForApproval::OnRequest,
             approvals_reviewer: codex_protocol::config_types::ApprovalsReviewer::User,
+            requested_approvals_reviewer: None,
             permission_profile: codex_protocol::models::PermissionProfile::Disabled,
             full_access: false,
             active_permission_profile: None,

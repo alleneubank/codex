@@ -242,6 +242,10 @@ pub struct ThreadStartResponse {
     #[experimental("thread/start.activePermissionProfile")]
     #[serde(default)]
     pub active_permission_profile: Option<ActivePermissionProfile>,
+    /// Identity of the thread's resolved filesystem and network permissions, cwd, environments
+    /// and workspace roots, including profile-owned roots. Equal values from one server build mean
+    /// equal scope; compare only for equality. Absent from older servers.
+    pub permission_scope: Option<String>,
     pub reasoning_effort: Option<ReasoningEffort>,
     /// @deprecated Always `explicitRequestOnly`. Use `reasoningEffort` for Ultra behavior.
     #[experimental("thread/start.multiAgentMode")]
@@ -330,7 +334,29 @@ pub struct ThreadSettingsUpdateParams {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
-pub struct ThreadSettingsUpdateResponse {}
+pub struct ThreadSettingsUpdateResponse {
+    /// The permissions this update committed. Absent when the update changed nothing, and from
+    /// older servers.
+    pub applied_permissions: Option<AppliedThreadPermissions>,
+}
+
+/// The permissions one accepted `thread/settings/update` committed.
+///
+/// Unlike a later `thread/settings/updated` notification, this cannot include another client's
+/// change, because it comes from the same commit as the request.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct AppliedThreadPermissions {
+    pub approval_policy: AskForApproval,
+    /// The reviewer in effect for the thread's current model.
+    pub approvals_reviewer: ApprovalsReviewer,
+    /// The reviewer the thread's settings select, before managed policy resolution.
+    pub requested_approvals_reviewer: ApprovalsReviewer,
+    pub active_permission_profile: Option<ActivePermissionProfile>,
+    /// Same identity as `ThreadSettings.permissionScope`.
+    pub permission_scope: String,
+}
 
 /// Add a prepared environment to a thread during the specified active turn.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
@@ -367,6 +393,10 @@ pub struct ThreadSettings {
     pub approvals_reviewer: ApprovalsReviewer,
     pub sandbox_policy: SandboxPolicy,
     pub active_permission_profile: Option<ActivePermissionProfile>,
+    /// Identity of the thread's resolved filesystem and network permissions, cwd, environments
+    /// and workspace roots, including profile-owned roots. Equal values from one server build mean
+    /// equal scope; compare only for equality. Absent from older servers.
+    pub permission_scope: Option<String>,
     pub model: String,
     pub model_provider: String,
     pub service_tier: Option<String>,
@@ -532,6 +562,10 @@ pub struct ThreadResumeResponse {
     #[experimental("thread/resume.activePermissionProfile")]
     #[serde(default)]
     pub active_permission_profile: Option<ActivePermissionProfile>,
+    /// Identity of the thread's resolved filesystem and network permissions, cwd, environments
+    /// and workspace roots, including profile-owned roots. Equal values from one server build mean
+    /// equal scope; compare only for equality. Absent from older servers.
+    pub permission_scope: Option<String>,
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Effective collaboration mode. Absent when resuming from an older server.
     pub collaboration_mode: Option<CollaborationMode>,
@@ -768,6 +802,13 @@ pub struct ThreadForkResponse {
     #[experimental("thread/fork.activePermissionProfile")]
     #[serde(default)]
     pub active_permission_profile: Option<ActivePermissionProfile>,
+    /// Identity of the thread's resolved filesystem and network permissions, cwd, environments
+    /// and workspace roots, including profile-owned roots. Equal values from one server build mean
+    /// equal scope; compare only for equality. Absent from older servers.
+    pub permission_scope: Option<String>,
+    /// The reviewer the forked thread's settings select, before managed policy resolves
+    /// `approvalsReviewer` for its model. Absent from older servers.
+    pub requested_approvals_reviewer: Option<ApprovalsReviewer>,
     pub reasoning_effort: Option<ReasoningEffort>,
     /// @deprecated Always `explicitRequestOnly`. Use `reasoningEffort` for Ultra behavior.
     #[experimental("thread/fork.multiAgentMode")]

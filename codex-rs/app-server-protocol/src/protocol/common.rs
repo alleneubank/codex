@@ -3452,6 +3452,7 @@ mod tests {
         let response = ClientResponse::ThreadStart {
             request_id: RequestId::Integer(7),
             response: v2::ThreadStartResponse {
+                permission_scope: None,
                 isolated_dynamic_tools: false,
                 disabled_plugin_ids: Vec::new(),
                 thread: v2::Thread {
@@ -3567,6 +3568,7 @@ mod tests {
                         "type": "dangerFullAccess"
                     },
                     "activePermissionProfile": null,
+                    "permissionScope": null,
                     "reasoningEffort": null,
                     "multiAgentMode": "explicitRequestOnly"
                 }
@@ -4734,6 +4736,7 @@ mod tests {
             ServerNotification::ThreadSettingsUpdated(v2::ThreadSettingsUpdatedNotification {
                 thread_id: "thr_123".to_string(),
                 thread_settings: v2::ThreadSettings {
+                    permission_scope: None,
                     disabled_plugin_ids: Vec::new(),
                     environments: Some(Vec::new()),
                     cwd: absolute_path("/tmp/repo").into(),

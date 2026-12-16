@@ -1933,6 +1933,7 @@ impl ThreadRequestProcessor {
 
         let sandbox = config_snapshot.sandbox_policy().into();
         let cwd = thread.cwd.clone();
+        let permission_scope = Some(config_snapshot.permission_scope());
         let active_permission_profile =
             thread_response_active_permission_profile(config_snapshot.active_permission_profile);
         let thread_originator = config_snapshot.originator.clone();
@@ -1953,6 +1954,7 @@ impl ThreadRequestProcessor {
             approvals_reviewer: config_snapshot.approvals_reviewer.into(),
             sandbox,
             active_permission_profile,
+            permission_scope,
             reasoning_effort: config_snapshot.reasoning_effort,
             multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,
         };
@@ -4822,6 +4824,7 @@ impl ThreadRequestProcessor {
                         ThreadHistoryHead::default()
                     };
                 let sandbox = config_snapshot.sandbox_policy().into();
+                let permission_scope = Some(config_snapshot.permission_scope());
                 let active_permission_profile = thread_response_active_permission_profile(
                     config_snapshot.active_permission_profile,
                 );
@@ -4884,6 +4887,7 @@ impl ThreadRequestProcessor {
                     approvals_reviewer: session_configured.approvals_reviewer.into(),
                     sandbox,
                     active_permission_profile,
+                    permission_scope,
                     reasoning_effort: session_configured.reasoning_effort,
                     collaboration_mode: Some(config_snapshot.collaboration_mode),
                     multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,
@@ -6258,6 +6262,9 @@ impl ThreadRequestProcessor {
             /*has_in_progress_turn*/ false,
         );
         let sandbox = config_snapshot.sandbox_policy().into();
+        let permission_scope = Some(config_snapshot.permission_scope());
+        let requested_approvals_reviewer =
+            config_snapshot.requested_approvals_reviewer.map(Into::into);
         let active_permission_profile =
             thread_response_active_permission_profile(config_snapshot.active_permission_profile);
         let thread_originator = config_snapshot.originator.clone();
@@ -6280,6 +6287,8 @@ impl ThreadRequestProcessor {
             approvals_reviewer: session_configured.approvals_reviewer.into(),
             sandbox,
             active_permission_profile,
+            permission_scope,
+            requested_approvals_reviewer,
             reasoning_effort: config_snapshot.reasoning_effort.clone(),
             multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,
         };
