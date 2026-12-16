@@ -146,6 +146,9 @@ pub struct ThreadConfigSnapshot {
     pub service_tier: Option<String>,
     pub approval_policy: AskForApproval,
     pub approvals_reviewer: ApprovalsReviewer,
+    /// The reviewer the thread's settings select before managed policy resolution; `None` in
+    /// histories that recorded only the effective reviewer.
+    pub requested_approvals_reviewer: Option<ApprovalsReviewer>,
     pub permission_profile: PermissionProfile,
     /// Resolved Full Access across the thread and every selected environment.
     pub full_access: bool,
@@ -174,6 +177,63 @@ impl ThreadConfigSnapshot {
 
     pub fn environment_selections(&self) -> &[TurnEnvironmentSelection] {
         &self.environments.environments
+    }
+
+    /// Identity of everything that bounds what the thread's tools may touch: the resolved
+    /// permission profile, cwd, each selected environment with its roots and resolved
+    /// permissions, and the runtime and profile-owned workspace roots.
+    ///
+    /// Equal identities from one server build mean equal scope. The digest covers `Debug` output,
+    /// which is deterministic for these types but not stable across builds; a server upgrade can
+    /// therefore change the identity of an unchanged scope, which callers treat as a change.
+    pub fn permission_scope(&self) -> String {
+        use sha2::Digest as _;
+        let environments: Vec<_> = self
+            .environment_selections()
+            .iter()
+            .map(|selection| {
+                let resolved = match &selection.config {
+                    EnvironmentConfigState::Ready(config) => {
+                        Some((&config.workspace_roots, &config.permission_profile))
+                    }
+                    EnvironmentConfigState::FromThread
+                    | EnvironmentConfigState::Pending
+                    | EnvironmentConfigState::Failed(_) => None,
+                };
+                (
+                    &selection.environment_id,
+                    &selection.cwd,
+                    &selection.workspace_roots,
+                    std::mem::discriminant(&selection.config),
+                    resolved,
+                )
+            })
+            .collect();
+        let scope = format!(
+            "{:?}",
+            (
+                &self.permission_profile,
+                self.cwd(),
+                environments,
+                &self.workspace_roots,
+                &self.profile_workspace_roots,
+            )
+        );
+        let digest = sha2::Sha256::digest(scope.as_bytes());
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// The permissions this snapshot holds, as reported to the caller of a settings update.
+    pub fn applied_settings(&self) -> codex_protocol::protocol::AppliedThreadSettings {
+        codex_protocol::protocol::AppliedThreadSettings {
+            approval_policy: self.approval_policy,
+            approvals_reviewer: self.approvals_reviewer,
+            requested_approvals_reviewer: self
+                .requested_approvals_reviewer
+                .unwrap_or(self.approvals_reviewer),
+            active_permission_profile: self.active_permission_profile.clone(),
+            permission_scope: self.permission_scope(),
+        }
     }
 
     /// Whether every selected environment has resolved configuration.
@@ -1140,7 +1200,10 @@ impl CodexThread {
                 turn_extension_init,
             })
             .await?;
-        result.await.unwrap_or(Err(CodexErr::InternalAgentDied))
+        result
+            .await
+            .unwrap_or(Err(CodexErr::InternalAgentDied))
+            .map(|_applied| ())
     }
 
     /// Restores thread-owned mutable settings captured from another loaded runtime.

@@ -1006,6 +1006,7 @@ fn sample_thread_start_response() -> ThreadStartResponse {
             exclude_slash_tmp: false,
         },
         active_permission_profile: None,
+        permission_scope: None,
         reasoning_effort: None,
         multi_agent_mode: Default::default(),
     }

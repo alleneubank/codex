@@ -721,6 +721,7 @@ fn sample_thread_start_response() -> ClientResponsePayload {
         approvals_reviewer: AppServerApprovalsReviewer::User,
         sandbox: AppServerSandboxPolicy::DangerFullAccess,
         active_permission_profile: None,
+        permission_scope: None,
         reasoning_effort: None,
         multi_agent_mode: Default::default(),
     })
@@ -740,6 +741,7 @@ fn sample_thread_resume_response() -> ClientResponsePayload {
         approvals_reviewer: AppServerApprovalsReviewer::User,
         sandbox: AppServerSandboxPolicy::DangerFullAccess,
         active_permission_profile: None,
+        permission_scope: None,
         reasoning_effort: None,
         collaboration_mode: None,
         multi_agent_mode: Default::default(),
@@ -764,6 +766,8 @@ fn sample_thread_fork_response() -> ClientResponsePayload {
         approvals_reviewer: AppServerApprovalsReviewer::User,
         sandbox: AppServerSandboxPolicy::DangerFullAccess,
         active_permission_profile: None,
+        permission_scope: None,
+        requested_approvals_reviewer: None,
         reasoning_effort: None,
         multi_agent_mode: Default::default(),
     })

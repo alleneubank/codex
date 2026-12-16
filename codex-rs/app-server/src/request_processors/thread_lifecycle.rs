@@ -1332,6 +1332,7 @@ async fn handle_pending_thread_resume_request(
             return;
         }
     };
+    let permission_scope = Some(config_snapshot.permission_scope());
     let ThreadConfigSnapshot {
         model,
         disabled_plugin_ids,
@@ -1367,6 +1368,7 @@ async fn handle_pending_thread_resume_request(
         approvals_reviewer: approvals_reviewer.into(),
         sandbox,
         active_permission_profile,
+        permission_scope,
         reasoning_effort,
         collaboration_mode: Some(collaboration_mode),
         multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,

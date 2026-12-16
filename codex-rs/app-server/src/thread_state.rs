@@ -531,6 +531,7 @@ mod tests {
                 network_access: false,
             },
             active_permission_profile: None,
+            permission_scope: None,
             model: model.to_string(),
             model_provider: "mock_provider".to_string(),
             service_tier: None,
