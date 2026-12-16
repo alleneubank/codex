@@ -571,13 +571,15 @@ async fn accepted_permissions_survive_directory_change_before_notification() -> 
         app.loader_overrides.system_requirements_path = Some(requirements.to_path_buf());
         let mut tui = crate::tui::test_support::make_test_tui()?;
         if preserve_history {
-            let original = app.chat_widget.confirmed_permissions.clone();
-            Arc::make_mut(app.chat_widget.confirmed_permissions.as_mut().unwrap())
-                .block_directory_fork = true;
+            let original = app.chat_widget.shared_confirmed_permissions().cloned();
+            let mut blocked = original.as_deref().unwrap().clone();
+            blocked.block_directory_fork = true;
+            app.chat_widget
+                .set_confirmed_permissions_for_test(Some(Arc::new(blocked)));
             app.change_working_directory(&mut tui, &mut server, destination.clone())
                 .await;
             assert_eq!(app.chat_widget.thread_id(), Some(source));
-            app.chat_widget.confirmed_permissions = original;
+            app.chat_widget.set_confirmed_permissions_for_test(original);
         }
         app.change_working_directory(&mut tui, &mut server, destination.clone())
             .await;
@@ -596,5 +598,91 @@ async fn accepted_permissions_survive_directory_change_before_notification() -> 
         );
         server.shutdown().await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unrelated_update_does_not_authorize_another_clients_permission_change() -> Result<()> {
+    let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
+    let home = tempdir()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        "default_permissions = \":read-only\"\napproval_policy = \"on-request\"\n",
+    )?;
+    let server_config = ConfigBuilder::default()
+        .codex_home(home.path().into())
+        .build()
+        .await?;
+    let mut server = crate::start_embedded_app_server_for_picker(&server_config).await?;
+    let started = server.start_thread(&app.config).await?;
+    let thread_id = started.session.thread_id;
+    app.enqueue_primary_thread_session(started.session, started.turns)
+        .await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    while let Ok(event) = events.try_recv() {
+        app.handle_event(&mut tui, &mut server, event).await?;
+    }
+    app.chat_widget.handle_server_notification(
+        turn_started_notification(thread_id, "turn-1"),
+        /*replay_kind*/ None,
+    );
+    assert!(app.chat_widget.queue_user_message_with_options(
+        crate::chatwidget::UserMessage::from("written for read-only"),
+        crate::bottom_pane::QueuedInputAction::Plain,
+        Vec::new(),
+    ));
+
+    // Another client widens the thread; its notification has not been handled yet.
+    assert!(
+        server
+            .thread_settings_update(ThreadSettingsUpdateParams {
+                thread_id: thread_id.to_string(),
+                permissions: Some(":danger-full-access".to_string()),
+                approval_policy: Some(AskForApproval::Never),
+                ..ThreadSettingsUpdateParams::default()
+            })
+            .await?
+    );
+    let widened = next_thread_settings_updated(&mut server, thread_id).await;
+    // This client changes only reasoning effort; the server reports the widened permissions.
+    assert!(
+        app.send_thread_settings_update(
+            &mut server,
+            ThreadSettingsUpdateParams {
+                thread_id: thread_id.to_string(),
+                effort: Some(codex_protocol::openai_models::ReasoningEffort::High),
+                ..ThreadSettingsUpdateParams::default()
+            },
+        )
+        .await
+    );
+    let effort = next_thread_settings_updated(&mut server, thread_id).await;
+    for notification in [widened, effort] {
+        app.enqueue_thread_notification(
+            thread_id,
+            ServerNotification::ThreadSettingsUpdated(notification),
+        )
+        .await?;
+        while let Ok(Some(event)) =
+            tokio::time::timeout(std::time::Duration::from_millis(200), events.recv()).await
+        {
+            app.handle_event(&mut tui, &mut server, event).await?;
+        }
+    }
+
+    assert_eq!(
+        app.chat_widget.queued_under(),
+        crate::session_state::QueuedUnder::Held
+    );
+    app.chat_widget.handle_server_notification(
+        turn_completed_notification(thread_id, "turn-1", TurnStatus::Completed),
+        /*replay_kind*/ None,
+    );
+    let sent: Vec<Op> = std::iter::from_fn(|| ops.try_recv().ok()).collect();
+    assert!(
+        !sent.iter().any(|op| matches!(op, Op::UserTurn { .. })),
+        "held input was sent: {sent:?}"
+    );
+    server.shutdown().await?;
     Ok(())
 }

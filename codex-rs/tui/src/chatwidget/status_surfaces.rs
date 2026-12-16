@@ -527,7 +527,7 @@ impl ChatWidget {
     }
 
     pub(crate) fn fork_parent_permissions(&self) -> Option<ConfirmedPermissions> {
-        let mut parent = self.confirmed_permissions.as_deref()?.clone();
+        let mut parent = self.confirmed_permissions()?.clone();
         // The display snapshot can describe a foreign executor. Only the app server's
         // own roots can be sent back as native thread/fork paths.
         parent.roots.clone_from(&self.current_workspace_roots);
@@ -857,14 +857,12 @@ impl ChatWidget {
                 }),
             StatusLineItem::Status => Some(self.run_state_status_text()),
             StatusLineItem::Permissions => Some(
-                self.confirmed_permissions
-                    .as_deref()
+                self.confirmed_permissions()
                     .map(permissions_display)
                     .unwrap_or_else(|| "Permissions unknown".into()),
             ),
             StatusLineItem::ApprovalMode => Some(
-                self.confirmed_permissions
-                    .as_deref()
+                self.confirmed_permissions()
                     .map(ConfirmedPermissions::approval_label)
                     .unwrap_or_else(|| "Approval mode unknown".into()),
             ),

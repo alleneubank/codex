@@ -568,8 +568,7 @@ impl App {
                 .active_permission_profile();
             let confirmed = self
                 .chat_widget
-                .confirmed_permissions
-                .as_ref()
+                .confirmed_permissions()
                 .and_then(|p| p.active.as_ref());
             active != started.session.active_permission_profile && active.as_ref() != confirmed
         });

@@ -260,7 +260,7 @@ fn turn_start_settings(
         )
     } else if app.chat_widget.thread_id() != Some(thread_id) {
         (None, approvals_reviewer.map(Into::into))
-    } else if let Some(confirmed) = &app.chat_widget.confirmed_permissions {
+    } else if let Some(confirmed) = app.chat_widget.confirmed_permissions() {
         // Legacy servers receive policy changes on a turn, including after a tab switch.
         // A queued turn may predate a newer setting, so check the displayed policy too.
         if !settings_supported
@@ -303,8 +303,7 @@ fn turn_start_settings(
                 && profile.turn_override == RuntimePermissionProfileTurnOverride::LegacySandbox
                 && app
                     .chat_widget
-                    .confirmed_permissions
-                    .as_ref()
+                    .confirmed_permissions()
                     .is_none_or(|confirmed| {
                         profile.matches_config(config)
                             && (profile.active_permission_profile != confirmed.active

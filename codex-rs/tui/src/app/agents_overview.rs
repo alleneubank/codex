@@ -71,7 +71,7 @@ pub(super) struct OverviewThreads {
     pub(super) requested_permission_profiles:
         HashMap<ThreadId, config_persistence::PermissionSelectionIntent>,
     /// Settings each thread held before its first shortcut since the last picker choice.
-    pub(super) shortcut_bases: HashMap<ThreadId, config_persistence::ShortcutBase>,
+    pub(super) accepted_permissions: HashMap<ThreadId, config_persistence::AcceptedPermissions>,
     /// Keep new tasks subscribed and reusable until a first turn makes them resumable.
     pub(super) blank_sessions: HashMap<ThreadId, crate::app_server_session::AppServerStartedThread>,
     /// The launch session to release on a successful switch if it is still a blank.

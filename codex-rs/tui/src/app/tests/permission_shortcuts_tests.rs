@@ -586,3 +586,120 @@ async fn children_keep_an_unsettled_picker_choice_that_a_shortcut_follows() -> R
     }
     Ok(())
 }
+
+/// A snapshot from before a picker choice can be delivered after the choice is accepted. What
+/// children inherit comes from the accepted request alone, so that snapshot cannot change it, and
+/// a later shortcut stays on its own thread.
+#[tokio::test]
+async fn children_inherit_the_accepted_picker_choice_despite_an_older_snapshot() -> Result<()> {
+    let picker = PermissionProfileSelection {
+        approval_policy: None,
+        approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
+        ..read_only_selection()
+    };
+    for fork in [true, false] {
+        let case = format!("fork={fork}");
+        let (mut app, _events, _ops) = make_test_app_with_channels().await;
+        app.config.ephemeral = false;
+        app.config
+            .permissions
+            .approval_policy
+            .set(AskForApproval::OnRequest.to_core())?;
+        app.config
+            .permissions
+            .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
+                PermissionProfile::workspace_write(),
+                ActivePermissionProfile::new(":workspace"),
+            ))?;
+        let (mut server, requests, proxy) =
+            super::session_lifecycle_requests::start_recording_app_server(
+                &app.config,
+                /*blocked_thread_list*/ None,
+                /*failed_thread_name*/ None,
+            )
+            .await?;
+        let backend = server.backend_id();
+        app.bind_test_backend(backend);
+        let started = server.start_thread(&app.config).await?;
+        let parent = started.session.thread_id;
+        app.enqueue_primary_thread_session(started.session, started.turns)
+            .await?;
+        server.thread_inject_items(parent, vec![serde_json::from_value(serde_json::json!({
+            "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "saved history"}]
+        }))?]).await?;
+
+        // A snapshot of the settings before the choice, still undelivered when it is accepted.
+        assert!(
+            server
+                .thread_settings_update(codex_app_server_protocol::ThreadSettingsUpdateParams {
+                    thread_id: parent.to_string(),
+                    effort: Some(codex_protocol::openai_models::ReasoningEffort::Low),
+                    ..Default::default()
+                })
+                .await?
+        );
+        let older = next_thread_settings_updated(&mut server, parent).await;
+        app.select_permission_profile(&mut server, picker.clone())
+            .await;
+        let picker_settings = next_thread_settings_updated(&mut server, parent).await;
+        app.enqueue_thread_notification(parent, ServerNotification::ThreadSettingsUpdated(older))
+            .await?;
+        app.enqueue_thread_notification(
+            parent,
+            ServerNotification::ThreadSettingsUpdated(picker_settings),
+        )
+        .await?;
+        app.apply_permission_shortcut(&mut server, Some(backend), parent, full_access_selection())
+            .await;
+        let settings = next_thread_settings_updated(&mut server, parent).await;
+        app.enqueue_thread_notification(
+            parent,
+            ServerNotification::ThreadSettingsUpdated(settings),
+        )
+        .await?;
+        assert!(
+            app.permission_selection_matches_widget(&full_access_selection()),
+            "{case}"
+        );
+
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        let method = if fork {
+            Box::pin(app.handle_event(
+                &mut tui,
+                &mut server,
+                AppEvent::ForkCurrentSession { name: None },
+            ))
+            .await?;
+            "thread/fork"
+        } else {
+            app.start_fresh_session(
+                &mut tui,
+                &mut server,
+                FreshSessionStart::PreserveCurrentView(None),
+                /*initial_user_message*/ None,
+                /*new_thread_name*/ None,
+            )
+            .await;
+            "thread/start"
+        };
+        assert_ne!(app.chat_widget.thread_id(), Some(parent), "{case}");
+        let sent = recorded_params(&requests, method);
+        let sent = sent.last().expect("child request");
+        assert_eq!(
+            serde_json::json!({
+                "permissions": sent["permissions"],
+                "approvalPolicy": sent["approvalPolicy"],
+                "approvalsReviewer": sent["approvalsReviewer"],
+            }),
+            serde_json::json!({
+                "permissions": ":read-only",
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "auto_review",
+            }),
+            "{case}"
+        );
+        server.shutdown().await?;
+        proxy.await??;
+    }
+    Ok(())
+}

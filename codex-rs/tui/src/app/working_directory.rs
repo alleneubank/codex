@@ -495,8 +495,7 @@ impl App {
         // A saved fork must retain restrictions. A fresh replacement uses destination defaults.
         let source = self
             .chat_widget
-            .confirmed_permissions
-            .as_ref()
+            .confirmed_permissions()
             .filter(|p| preserve_history && (selected_profile.is_none() || p.block_directory_fork))
             .cloned();
         if preserve_history && named_source {

@@ -2093,9 +2093,15 @@ impl AppServerSession {
                     || selected
                         .approval_policy
                         .is_some_and(|policy| response.approval_policy != policy)
-                    || selected
-                        .approvals_reviewer
-                        .is_some_and(|reviewer| response.approvals_reviewer.to_core() != reviewer)
+                    || selected.approvals_reviewer.is_some_and(|reviewer| {
+                        // The effective reviewer can differ from a valid request, for example
+                        // when automatic review is unavailable. Older servers report only it.
+                        response
+                            .requested_approvals_reviewer
+                            .unwrap_or(response.approvals_reviewer)
+                            .to_core()
+                            != reviewer
+                    })
             });
         if mismatch || unconfirmed_selection || changed_environments || changed_cwd {
             if let Ok(child) = ThreadId::from_string(&response.thread.id)
@@ -2386,12 +2392,22 @@ impl AppServerSession {
             .wrap_err("thread/metadata/update failed while syncing git branch")
     }
 
+    /// Returns whether the server accepted the update. See [`Self::thread_settings_update_applied`].
     pub(crate) async fn thread_settings_update(
         &mut self,
         params: ThreadSettingsUpdateParams,
     ) -> Result<bool> {
+        Ok(self.thread_settings_update_applied(params).await?.is_some())
+    }
+
+    /// Returns the server's response once it applied the update, or `None` when the server does
+    /// not support settings updates.
+    pub(crate) async fn thread_settings_update_applied(
+        &mut self,
+        params: ThreadSettingsUpdateParams,
+    ) -> Result<Option<ThreadSettingsUpdateResponse>> {
         if !self.thread_settings_update_supported {
-            return Ok(false);
+            return Ok(None);
         }
         let request_id = self.next_request_id();
         match self
@@ -2402,7 +2418,7 @@ impl AppServerSession {
             })
             .await
         {
-            Ok(_) => Ok(true),
+            Ok(response) => Ok(Some(response)),
             Err(TypedRequestError::Server { source, .. })
                 if is_method_unsupported(&source, THREAD_SETTINGS_UPDATE_METHOD) =>
             {
@@ -2412,7 +2428,7 @@ impl AppServerSession {
                 // downgrade so local TUI setting changes stay best-effort instead
                 // of showing an error every time the user changes model, effort, or mode.
                 self.thread_settings_update_supported = false;
-                Ok(false)
+                Ok(None)
             }
             Err(err) => Err(err).wrap_err("thread/settings/update failed in TUI"),
         }
@@ -3715,6 +3731,7 @@ async fn thread_session_state_from_thread_start_response(
         permission_profile.clone(),
         Some(permission_profile),
         response.active_permission_profile.clone().map(Into::into),
+        response.permission_scope.clone(),
         cwd,
         decode_workspace_roots(
             reported_workspace_roots(&response.thread, &response.runtime_workspace_roots),
@@ -3770,6 +3787,7 @@ async fn thread_session_from_resume_response(
         permission_profile.clone(),
         Some(permission_profile),
         response.active_permission_profile.clone().map(Into::into),
+        response.permission_scope.clone(),
         cwd,
         decode_workspace_roots(
             reported_workspace_roots(&response.thread, &response.runtime_workspace_roots),
@@ -3808,6 +3826,7 @@ async fn thread_session_state_from_thread_fork_response(
         permission_profile.clone(),
         Some(permission_profile),
         response.active_permission_profile.clone().map(Into::into),
+        response.permission_scope.clone(),
         cwd,
         decode_workspace_roots(
             reported_workspace_roots(&response.thread, &response.runtime_workspace_roots),
@@ -3885,6 +3904,7 @@ async fn thread_session_state_from_thread_response(
     permission_profile: PermissionProfile,
     confirmed_profile: Option<PermissionProfile>,
     active_permission_profile: Option<ActivePermissionProfile>,
+    permission_scope: Option<String>,
     cwd: PathUri,
     runtime_workspace_roots: Vec<PathUri>,
     instruction_source_paths: Vec<PathUri>,
@@ -3914,6 +3934,7 @@ async fn thread_session_state_from_thread_response(
                 reviewer: approvals_reviewer,
                 cwd: cwd.clone(),
                 roots: runtime_workspace_roots.clone(),
+                scope: permission_scope,
             })
         }),
         read_only_history: false,
@@ -6022,6 +6043,7 @@ mod tests {
         let forked_from_id = ThreadId::new();
         let read_only_profile = PermissionProfile::read_only();
         let mut response = ThreadResumeResponse {
+            permission_scope: Some("test-scope".to_string()),
             disabled_plugin_ids: Vec::new(),
             thread: codex_app_server_protocol::Thread {
                 originator: None,
@@ -6369,6 +6391,7 @@ mod tests {
             PermissionProfile::read_only(),
             /*confirmed_profile*/ None,
             /*active_permission_profile*/ None,
+            /*permission_scope*/ None,
             test_path_buf("/tmp/project").abs().into(),
             Vec::new(),
             Vec::new(),
@@ -6407,6 +6430,7 @@ mod tests {
             PermissionProfile::read_only(),
             Some(PermissionProfile::Disabled),
             /*active_permission_profile*/ None,
+            /*permission_scope*/ None,
             test_path_buf("/tmp/project").abs().into(),
             Vec::new(),
             Vec::new(),

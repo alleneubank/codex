@@ -128,6 +128,7 @@ impl AppServerSession {
             config.permissions.permission_profile().clone(),
             /*confirmed_profile*/ None,
             config.permissions.active_permission_profile(),
+            /*permission_scope*/ None,
             super::decode_thread_cwd(&thread.cwd, self.path_convention())?,
             super::decode_workspace_roots(
                 &LegacyAppPathString::from_abs_paths(&config.workspace_roots),

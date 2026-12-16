@@ -638,13 +638,13 @@ impl ChatWidget {
         }
         // Transcript replay follows restoration of the latest cached session.
         if replay_kind.is_none() {
-            self.confirmed_permissions =
-                Some(crate::session_state::ConfirmedPermissions::from_update(
-                    &settings,
-                    &permission_profile,
-                    &cwd,
-                    self.confirmed_permissions.as_deref(),
-                ));
+            let confirmed = crate::session_state::ConfirmedPermissions::from_update(
+                &settings,
+                &permission_profile,
+                &cwd,
+                self.confirmed_permissions(),
+            );
+            self.apply_confirmed_permissions(Some(confirmed));
         }
         let cwd_changed = self.current_cwd != cwd;
         self.status_line_project_root_name_cache = None;
@@ -657,7 +657,7 @@ impl ChatWidget {
         if replay_kind.is_none()
             && let Some(envs) = settings.environments.as_deref()
             && !matches!(envs, [env] if env.environment_id != codex_exec_server::LOCAL_ENVIRONMENT_ID)
-            && let Some(confirmed) = &self.confirmed_permissions
+            && let Some(confirmed) = self.shared_confirmed_permissions().cloned()
         {
             self.current_workspace_roots.clone_from(&confirmed.roots);
         } else {

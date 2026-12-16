@@ -6,6 +6,8 @@
 
 use super::resume_preparation::RuntimeOverrides;
 use super::*;
+use codex_app_server_protocol::AppliedThreadPermissions;
+use codex_app_server_protocol::ThreadSettingsUpdateResponse;
 #[cfg(test)]
 use codex_config::ConfigLayerSource;
 use futures::TryFutureExt;
@@ -81,14 +83,73 @@ impl PermissionSelectionIntent {
     }
 }
 
-/// Permissions a thread held before a confirmed shortcut changed them.
+/// A permission choice the server accepted, completed from the settings its commit applied.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Choice {
+    /// Every field another thread needs to request the same choice.
+    Complete(PermissionProfileSelection),
+    /// The server did not report what it applied, so the choice cannot be requested again.
+    Unresolved,
+}
+
+impl Choice {
+    fn accepted(
+        selection: &PermissionProfileSelection,
+        applied: Option<&AppliedThreadPermissions>,
+    ) -> Self {
+        match applied {
+            Some(applied)
+                if applied
+                    .active_permission_profile
+                    .as_ref()
+                    .is_some_and(|active| active.id == selection.profile_id) =>
+            {
+                Self::Complete(PermissionProfileSelection {
+                    profile_id: selection.profile_id.clone(),
+                    approval_policy: Some(applied.approval_policy),
+                    approvals_reviewer: Some(applied.requested_approvals_reviewer.to_core()),
+                    display_label: selection.display_label.clone(),
+                })
+            }
+            Some(_) | None => Self::Unresolved,
+        }
+    }
+
+    fn selection(&self) -> Option<&PermissionProfileSelection> {
+        match self {
+            Self::Complete(selection) => Some(selection),
+            Self::Unresolved => None,
+        }
+    }
+}
+
+/// Permissions a thread held before a shortcut changed them.
 ///
 /// A shortcut applies only to its own thread, so threads created from it start here instead.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum ShortcutBase {
     Named(PermissionProfileSelection),
-    /// The prior settings had no named profile, so another thread cannot request them.
+    /// The prior settings cannot be requested by name, so another thread cannot request them.
     Unnamed,
+}
+
+/// The latest permission request this client made on a thread that the server accepted.
+///
+/// Written only from an accepted request's own response, so a snapshot that is older than the
+/// request, or that another client caused, cannot change what new threads inherit.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum AcceptedPermissions {
+    Picker(Choice),
+    Shortcut { base: ShortcutBase, latest: Choice },
+}
+
+impl AcceptedPermissions {
+    /// The most recent choice the server accepted on the thread.
+    pub(super) fn latest(&self) -> &Choice {
+        match self {
+            Self::Picker(choice) | Self::Shortcut { latest: choice, .. } => choice,
+        }
+    }
 }
 
 /// The permissions that threads created from a thread start with.
@@ -96,7 +157,7 @@ pub(super) enum ShortcutBase {
 pub(super) enum CarryForward {
     /// Request these settings explicitly.
     Selection(PermissionProfileSelection),
-    /// The settings to carry have no named profile, so another thread cannot request them.
+    /// The settings to carry cannot be requested by name, so another thread cannot request them.
     Unnamed,
     /// Nothing was chosen on the thread, so new threads take their usual defaults.
     Default,
@@ -345,8 +406,9 @@ impl App {
             .overview
             .requested_permission_profiles
             .get(&thread_id);
-        // A shortcut records what the thread held before it. An unsettled picker choice has
-        // not reached the server's confirmed settings yet, so that record would be stale.
+        let record = self.threads.overview.accepted_permissions.get(&thread_id);
+        // A shortcut's base is what new threads inherit while the shortcut stays on its own
+        // thread. It is fixed before the request is sent, from this client's accepted choices.
         let shortcut_base = match &intent {
             PermissionSelectionIntent::Picker(_) => None,
             PermissionSelectionIntent::Shortcut(_)
@@ -358,18 +420,59 @@ impl App {
                 );
                 return;
             }
-            PermissionSelectionIntent::Shortcut(_) => Some(self.confirmed_shortcut_base()),
+            PermissionSelectionIntent::Shortcut(_) => Some(match record {
+                Some(AcceptedPermissions::Shortcut { base, .. }) => base.clone(),
+                Some(AcceptedPermissions::Picker(Choice::Complete(selection))) => {
+                    ShortcutBase::Named(selection.clone())
+                }
+                Some(AcceptedPermissions::Picker(Choice::Unresolved)) => ShortcutBase::Unnamed,
+                None => self.confirmed_shortcut_base(),
+            }),
         };
         let matches_current = self.permission_selection_matches_widget(intent.selection());
         let already_current = previous.is_none() && matches_current;
         let builtin = intent.selection().profile_id.starts_with(':');
-        let skip_request = already_current && builtin && intent.picker().is_some();
-        if !skip_request
-            && !self
+        // Skipping leaves the record as it is, so it must already say what new threads inherit.
+        let record_agrees = match record {
+            None => true,
+            Some(AcceptedPermissions::Picker(Choice::Complete(accepted))) => {
+                selection_requests(intent.selection(), accepted)
+            }
+            Some(AcceptedPermissions::Picker(Choice::Unresolved))
+            | Some(AcceptedPermissions::Shortcut { .. }) => false,
+        };
+        let skip_request = already_current && builtin && intent.picker().is_some() && record_agrees;
+        if !skip_request {
+            // The core may apply a shortcut whose response is lost, so its base is recorded before
+            // the request leaves: new threads then start from the base, never the shortcut.
+            if let Some(base) = &shortcut_base {
+                self.threads.overview.accepted_permissions.insert(
+                    thread_id,
+                    AcceptedPermissions::Shortcut {
+                        base: base.clone(),
+                        latest: Choice::Unresolved,
+                    },
+                );
+            }
+            let Some(response) = self
                 .request_thread_permission_profile(app_server, thread_id, intent.selection())
                 .await
-        {
-            return;
+            else {
+                return;
+            };
+            let applied = response.applied_permissions.as_ref();
+            let latest = Choice::accepted(intent.selection(), applied);
+            let accepted = match shortcut_base {
+                None => AcceptedPermissions::Picker(latest),
+                Some(base) => AcceptedPermissions::Shortcut { base, latest },
+            };
+            self.threads
+                .overview
+                .accepted_permissions
+                .insert(thread_id, accepted);
+            if let Some(applied) = applied {
+                self.observe_own_commit(thread_id, applied);
+            }
         }
 
         let config = self.chat_widget.config_ref();
@@ -394,7 +497,6 @@ impl App {
                     .overview
                     .selected_permission_profiles
                     .insert(thread_id, selection.profile_id.clone());
-                self.threads.overview.shortcut_bases.remove(&thread_id);
                 // The server can coalesce a return to the currently displayed settings.
                 // The acknowledged picker choice still supplies the carry-forward policy.
                 if builtin && self.permission_selection_matches_widget(selection) {
@@ -406,13 +508,6 @@ impl App {
                     .overview
                     .selected_permission_profiles
                     .remove(&thread_id);
-                if let Some(base) = shortcut_base {
-                    self.threads
-                        .overview
-                        .shortcut_bases
-                        .entry(thread_id)
-                        .or_insert(base);
-                }
             }
         }
 
@@ -453,7 +548,7 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
         selection: &PermissionProfileSelection,
-    ) -> bool {
+    ) -> Option<ThreadSettingsUpdateResponse> {
         let params = ThreadSettingsUpdateParams {
             thread_id: thread_id.to_string(),
             permissions: Some(selection.profile_id.clone()),
@@ -461,21 +556,21 @@ impl App {
             approvals_reviewer: selection.approvals_reviewer.map(Into::into),
             ..Default::default()
         };
-        match app_server.thread_settings_update(params).await {
-            Ok(true) => true,
-            Ok(false) => {
+        match app_server.thread_settings_update_applied(params).await {
+            Ok(Some(response)) => Some(response),
+            Ok(None) => {
                 self.chat_widget
                     .retain_input_after_failed_permission_selection();
                 self.chat_widget
                     .add_error_message("Permission selection requires a newer app server.".into());
-                false
+                None
             }
             Err(error) => {
                 self.chat_widget
                     .retain_input_after_failed_permission_selection();
                 self.chat_widget
                     .add_error_message(format!("Failed to select permissions: {error:#}"));
-                false
+                None
             }
         }
     }
@@ -541,7 +636,7 @@ impl App {
     /// The widget's own config can differ from the server's: it may hold local constraints or
     /// a change the server has not confirmed. Only the server's snapshot describes the thread.
     fn confirmed_shortcut_base(&self) -> ShortcutBase {
-        match self.chat_widget.confirmed_permissions.as_deref() {
+        match self.chat_widget.confirmed_permissions() {
             Some(crate::session_state::ConfirmedPermissions {
                 active: Some(active),
                 policy,
@@ -559,21 +654,39 @@ impl App {
 
     /// The permissions that threads created from `thread_id` start with.
     ///
-    /// A picker choice carries forward from the moment the server accepts it. A shortcut's
-    /// change stays on its own thread, so new threads start from what the thread held before it.
+    /// A picker choice carries forward once the server accepts it. A shortcut's change stays on
+    /// its own thread, so new threads start from what the thread held before it.
     pub(super) fn carry_forward_selection(&self, thread_id: ThreadId) -> CarryForward {
-        let overview = &self.threads.overview;
-        if let Some(selection) = overview
-            .requested_permission_profiles
-            .get(&thread_id)
-            .and_then(PermissionSelectionIntent::picker)
-        {
-            return CarryForward::Selection(selection.clone());
+        let base = match self.threads.overview.accepted_permissions.get(&thread_id) {
+            None => return CarryForward::Default,
+            Some(AcceptedPermissions::Picker(choice)) => match choice.selection() {
+                Some(selection) => ShortcutBase::Named(selection.clone()),
+                None => ShortcutBase::Unnamed,
+            },
+            Some(AcceptedPermissions::Shortcut { base, .. }) => base.clone(),
+        };
+        match base {
+            ShortcutBase::Named(selection) => CarryForward::Selection(selection),
+            ShortcutBase::Unnamed => CarryForward::Unnamed,
         }
-        match overview.shortcut_bases.get(&thread_id) {
-            Some(ShortcutBase::Named(selection)) => CarryForward::Selection(selection.clone()),
-            Some(ShortcutBase::Unnamed) => CarryForward::Unnamed,
-            None => CarryForward::Default,
+    }
+
+    /// Records what this client's accepted settings request committed. Input waiting on the
+    /// thread is the user's to send under their own choice, so its snapshot does not hold it; a
+    /// different snapshot, such as another client's change, still does.
+    pub(super) fn observe_own_commit(
+        &mut self,
+        thread_id: ThreadId,
+        applied: &AppliedThreadPermissions,
+    ) {
+        let committed = crate::session_state::QueuedPermissions::from_applied(applied);
+        if self.chat_widget.thread_id() == Some(thread_id) {
+            self.chat_widget.note_own_commit(committed.clone());
+        }
+        for (key, input) in &mut self.threads.input_states {
+            if key.thread_id == thread_id {
+                input.queued_under.rebind_to_own_commit(committed.clone());
+            }
         }
     }
 
@@ -609,7 +722,7 @@ impl App {
         self.config.permissions = widget.config_ref().permissions.clone();
         self.config.approvals_reviewer = widget.config_ref().approvals_reviewer;
         let selected = &mut self.threads.overview.selected_permission_profiles;
-        let confirmed = widget.confirmed_permissions.as_ref();
+        let confirmed = widget.confirmed_permissions();
         if let Some(active) = confirmed.and_then(|p| p.active.as_ref())
             && selected.get(&thread_id) == Some(&active.id)
         {
@@ -1672,6 +1785,21 @@ fn memories_from_effective_config(effective_config: &ConfigReadResponse) -> Opti
 
 fn features_toml_from_json(value: &serde_json::Value) -> Option<FeaturesToml> {
     serde_json::from_value(value.clone()).ok()
+}
+
+/// Whether requesting `selection` asks for exactly the settings of the accepted choice. An
+/// omitted field inherits, so it agrees with any accepted value.
+fn selection_requests(
+    selection: &PermissionProfileSelection,
+    accepted: &PermissionProfileSelection,
+) -> bool {
+    selection.profile_id == accepted.profile_id
+        && selection
+            .approval_policy
+            .is_none_or(|policy| accepted.approval_policy == Some(policy))
+        && selection
+            .approvals_reviewer
+            .is_none_or(|reviewer| accepted.approvals_reviewer == Some(reviewer))
 }
 
 #[cfg(test)]

@@ -260,6 +260,7 @@ pub(super) mod tests {
 
     pub(in crate::app) fn test_thread_settings() -> ThreadSettings {
         ThreadSettings {
+            permission_scope: Some("test-scope".to_string()),
             disabled_plugin_ids: Vec::new(),
             environments: None,
             cwd: test_path_buf("/tmp/thread-settings").abs().into(),
