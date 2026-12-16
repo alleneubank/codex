@@ -234,10 +234,22 @@ impl App {
         if let Some(blank) = self.threads.overview.blank_sessions.get_mut(&thread_id) {
             apply_thread_settings_to_session(&mut blank.session, settings, &cwd);
         }
+        // Every saved copy of the thread's input, in the input map and in its event channel, is
+        // marked here, where every snapshot for the thread passes, so a change it missed while its
+        // view was closed still holds it.
+        let current = crate::session_state::QueuedPermissions::from_settings(settings);
+        for (key, input) in &mut self.threads.input_states {
+            if key.thread_id == thread_id {
+                input.queued_under.observe(current.clone());
+            }
+        }
         if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
             let mut store = channel.store.lock().await;
             if let Some(session) = store.session.as_mut() {
                 apply_thread_settings_to_session(session, settings, &cwd);
+            }
+            if let Some(input) = store.input_state.as_mut() {
+                input.queued_under.observe(current);
             }
         }
     }
@@ -266,8 +278,19 @@ impl App {
             && self.selected_backend_id() == app_server.backend_id()
             && self.chat_widget.model_welcome.is_some();
         let sent = track.then(|| Box::new(params.clone()));
-        match app_server.thread_settings_update(params).await {
-            Ok(settings_updated) => {
+        match app_server.thread_settings_update_applied(params).await {
+            Ok(response) => {
+                // Only a permission request is the user's choice of permissions; other updates
+                // report permissions another client may have set.
+                if changes_permissions
+                    && let Some(thread_id) = thread_id
+                    && let Some(applied) = response
+                        .as_ref()
+                        .and_then(|response| response.applied_permissions.as_ref())
+                {
+                    self.observe_own_commit(thread_id, applied);
+                }
+                let settings_updated = response.is_some();
                 if settings_updated && let Some(sent) = sent {
                     self.track_welcome_write(sent);
                 }

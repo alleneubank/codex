@@ -16,6 +16,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use codex_app_server_protocol::AskForApproval;
 use codex_protocol::ThreadId;
+use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_terminal_detection::TerminalName;
@@ -318,6 +319,24 @@ fn is_exact_home(reported: &OsStr, resolved: &Path) -> bool {
             .is_some_and(|path| !path.chars().any(char::is_control))
 }
 
+/// Whether this client's latest accepted permission request on the thread, if any, kept Full
+/// Access. A downgrade withdraws `--yolo` as soon as its request is accepted.
+fn latest_accepted_is_full_access(app: &super::App, thread_id: ThreadId) -> bool {
+    use super::config_persistence::Choice;
+    app.threads
+        .overview
+        .accepted_permissions
+        .get(&thread_id)
+        .is_none_or(|record| {
+            matches!(
+                record.latest(),
+                Choice::Complete(selection)
+                    if selection.profile_id == BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+                        && selection.approval_policy == Some(AskForApproval::Never)
+            )
+        })
+}
+
 fn uses_default_home(codex_home: &Path, user_home: &Path) -> bool {
     let default = user_home.join(".codex");
     default == codex_home || dunce::canonicalize(default).is_ok_and(|path| path == codex_home)
@@ -418,6 +437,7 @@ impl Reporter {
             let primary_grant = WriteAccess::for_session(&parent)?;
             if self.launch.is_yolo()
                 && (primary_grant.local.is_some()
+                    || !latest_accepted_is_full_access(app, parent.thread_id)
                     || primary_grant.server.profile != PermissionProfile::Disabled
                     || primary_grant.server.policy != AskForApproval::Never
                     || parent.approval_policy != AskForApproval::Never)

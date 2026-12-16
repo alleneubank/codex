@@ -203,11 +203,7 @@ async fn external_writer_fork_opens_editable_thread_without_taking_source_lease(
     // The input moved to the fork, so it is now saved under the fork's confirmed permissions.
     let mut retained_input = retained_input;
     if let Some(input) = retained_input.as_mut() {
-        input.queued_under = app
-            .chat_widget
-            .confirmed_permissions
-            .as_deref()
-            .map(Into::into);
+        input.queued_under = app.chat_widget.queued_under();
     }
     assert_eq!(app.chat_widget.capture_thread_input_state(), retained_input);
     assert_ne!(app.chat_widget.thread_id(), Some(thread_id));

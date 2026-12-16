@@ -15,6 +15,7 @@ pub(super) fn thread_settings_for_test(
     codex_app_server_protocol::ThreadSettingsUpdatedNotification {
         thread_id: thread_id.to_string(),
         thread_settings: codex_app_server_protocol::ThreadSettings {
+            permission_scope: Some("test-scope".to_string()),
             disabled_plugin_ids: Vec::new(),
             environments: None,
             cwd: test_path_buf("/tmp/thread-settings").abs().into(),
@@ -53,6 +54,7 @@ pub(super) fn configured_thread_session(
         thread_settings_confirmed: true,
         confirmed_permissions: Some(std::sync::Arc::new(
             crate::session_state::ConfirmedPermissions {
+                scope: Some("test-scope".to_string()),
                 block_directory_fork: false,
                 profile: PermissionProfile::read_only(),
                 active: None,
@@ -905,7 +907,7 @@ async fn thread_settings_updated_updates_visible_state_without_transcript() {
     );
 
     assert_eq!(
-        chat.confirmed_permissions.as_ref().unwrap().roots,
+        chat.confirmed_permissions().unwrap().roots,
         vec![codex_utils_path_uri::PathUri::from_abs_path(&root)]
     );
     assert_eq!(chat.session_cwd().inferred_native_path_string(), remote_cwd);
@@ -981,10 +983,10 @@ async fn thread_settings_updated_during_replay_restores_effort_without_animating
     };
     crate::terminal_palette::with_test_palette(/*colors*/ None, || {
         // Switching back restores the current session before replaying older settings.
-        let confirmed = chat.confirmed_permissions.clone();
+        let confirmed = chat.shared_confirmed_permissions().cloned();
         let replay = Some(ReplayKind::ThreadSnapshot);
         chat.handle_server_notification(settings(ReasoningEffortConfig::High), replay);
-        assert_eq!(chat.confirmed_permissions, confirmed);
+        assert_eq!(chat.shared_confirmed_permissions().cloned(), confirmed);
         chat.handle_server_notification(settings(ReasoningEffortConfig::Max), replay);
         assert!(render_bottom_popup(&chat, /*width*/ 80).contains("max"));
         chat.handle_server_notification(settings(ReasoningEffortConfig::Ultra), replay);
@@ -2690,4 +2692,71 @@ async fn sqlite_log_write_warning_is_visible_in_warnings() {
         "sqlite_log_write_warning",
         super::helpers::render_bottom_popup(&chat, /*width*/ 80)
     );
+}
+
+/// Another client can widen only a thread's roots, leaving the profile, policy and reviewer
+/// unchanged. Input waiting at that moment stays where only the user can send it, including after
+/// it is saved and restored; the same snapshot with an unchanged scope releases it.
+#[tokio::test]
+async fn a_scope_change_holds_waiting_input_through_save_and_restore() {
+    for widened in [false, true] {
+        let (mut chat, mut rx, mut ops) = make_chatwidget_manual(Some("gpt-5.2")).await;
+        let thread_id = ThreadId::new();
+        chat.handle_thread_session(configured_thread_session(thread_id));
+        chat.set_queue_autosend_suppressed(/*suppressed*/ true);
+        chat.restore_user_message_to_composer("queued input".into());
+        chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(chat.has_queued_follow_up_messages());
+        while ops.try_recv().is_ok() {}
+
+        let mut update = thread_settings_for_test("gpt-5.2", thread_id);
+        update.thread_settings.collaboration_mode.mode = ModeKind::Default;
+        update.thread_settings.approval_policy = AskForApproval::Never;
+        update.thread_settings.approvals_reviewer =
+            codex_app_server_protocol::ApprovalsReviewer::User;
+        update.thread_settings.active_permission_profile = None;
+        if widened {
+            update.thread_settings.permission_scope = Some("wider-scope".to_string());
+        }
+        chat.handle_server_notification(ServerNotification::ThreadSettingsUpdated(update), None);
+
+        let saved = chat.capture_thread_input_state();
+        chat.restore_thread_input_state(
+            /*input_state*/ None,
+            ThreadInputStateRestoreMode {
+                preserve_in_flight_turn: false,
+            },
+        );
+        chat.restore_thread_input_state(
+            saved,
+            ThreadInputStateRestoreMode {
+                preserve_in_flight_turn: false,
+            },
+        );
+        chat.set_queue_autosend_suppressed(/*suppressed*/ false);
+        assert_eq!(
+            chat.maybe_send_next_queued_input(),
+            !widened,
+            "widened={widened}"
+        );
+        let sent_turn =
+            std::iter::from_fn(|| ops.try_recv().ok()).any(|op| matches!(op, Op::UserTurn { .. }));
+        assert_eq!(sent_turn, !widened, "widened={widened}");
+        let history = drain_insert_history_transcript(&mut rx)
+            .iter()
+            .map(|lines| lines_to_single_string(lines))
+            .collect::<String>();
+        assert_eq!(
+            history.contains(
+                "Permissions changed while these messages were waiting. Check /permissions before sending."
+            ),
+            widened,
+            "widened={widened}: {history}"
+        );
+        assert_eq!(
+            chat.has_queued_follow_up_messages(),
+            widened,
+            "widened={widened}"
+        );
+    }
 }

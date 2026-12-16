@@ -277,7 +277,7 @@ impl ChatWidget {
         // Full-disk managed profiles share a legacy sandbox with external or disabled
         // enforcement. Only the embedded server can disambiguate those projections.
         if state.thread.permissions.is_none()
-            && let Some(snapshot) = self.confirmed_permissions.as_deref()
+            && let Some(snapshot) = self.confirmed_permissions()
             && let Ok(Some(live)) = owner.live_thread_permissions(state.thread.id).await
             && let Ok(cwd) = snapshot.cwd.to_abs_path()
             && let Ok(projected) = live.profile.to_legacy_sandbox_policy(cwd.as_path())
@@ -298,7 +298,7 @@ impl ChatWidget {
             return None;
         }
         let id = self.thread_id?;
-        let permissions = self.confirmed_permissions.as_deref();
+        let permissions = self.confirmed_permissions();
         let (selected_model, reasoning_level) = self.selected_model_and_effort();
         let service_tier = self.current_service_tier();
         let tier_display_name = self.processing_tier_display_name();

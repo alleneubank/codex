@@ -149,11 +149,7 @@ async fn archived_thread_notice_blocks_input_and_unarchives_with_draft() -> Resu
         ))
         .await?;
         // The draft is saved again under the resumed background thread's confirmed permissions.
-        background_input.queued_under = app
-            .chat_widget
-            .confirmed_permissions
-            .as_deref()
-            .map(Into::into);
+        background_input.queued_under = app.chat_widget.queued_under();
         assert_eq!(
             app.chat_widget.capture_thread_input_state(),
             Some(background_input)

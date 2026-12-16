@@ -26,12 +26,21 @@ requirements while preserving the safety UI and session scoping of the equivalen
   prevent a later permission shortcut.
 - **REQ-PERM-SWITCH-005**: Managed approval, reviewer, and permission-profile requirements remove
   forbidden modes from the shortcut cycle.
-- **REQ-PERM-SWITCH-006**: A thread started with `/new` or `/fork` from a thread changed by a
-  shortcut starts from that thread's settings before the shortcut: its last picker choice, or else
-  its settings when the first shortcut was applied. Picker-selected Full Access still carries over.
+- **REQ-PERM-SWITCH-006**: A thread started with `/new`, `/fork` or a side chat from a thread
+  changed by a shortcut starts from that thread's settings before the shortcut: its last picker
+  choice the server accepted, or else its settings when the first shortcut was applied.
+  Picker-selected Full Access still carries over. What carries over is recorded from the server's
+  response to this client's own request, so a settings snapshot that is older than the request, or
+  that another client caused, cannot change it.
 - **REQ-PERM-SWITCH-007**: While a `/permissions` choice on a thread waits for the server to apply
   it, a permission shortcut on that thread is refused with a notice and sends no request. Threads
   started from that thread with `/new` or `/fork` use the pending choice.
+- **REQ-PERM-SWITCH-008**: Input waiting to be sent on a thread (queued messages, steers, the
+  launch prompt and a confirmed startup draft) is not sent automatically after the thread's
+  permissions change in a way this client did not request, including a change to its workspace
+  roots alone, a change it could not verify, and a change seen only while the input was saved for
+  another view or across a reconnect. The user sees a notice and sends or edits the input
+  themselves. A change this client's own accepted request made does not hold input.
 
 ## Invariants
 
@@ -72,4 +81,11 @@ shortcut. The confirmation and managed-requirement checks are mandatory acceptan
 - `REQ-PERM-SWITCH-006`: `src/app/tests/permission_shortcuts_tests.rs` (`/fork`) and
   `src/app/tests/new_session_tests.rs` (`/new`)
 - `REQ-PERM-SWITCH-007`: `src/app/tests/permission_shortcuts_tests.rs`
-  (`children_keep_an_unsettled_picker_choice_that_a_shortcut_follows`)
+  (`children_keep_an_unsettled_picker_choice_that_a_shortcut_follows`,
+  `children_inherit_the_accepted_picker_choice_despite_an_older_snapshot`)
+- `REQ-PERM-SWITCH-008`: `src/chatwidget/permission_state.rs`,
+  `src/chatwidget/tests/app_server.rs`
+  (`a_scope_change_holds_waiting_input_through_save_and_restore`),
+  `src/app/tests/active_reconnect_tests.rs` and
+  `src/app/tests/permission_selection_tests.rs`
+  (`inline_server_permission_selection_holds_queued_prompt_until_confirmation`)

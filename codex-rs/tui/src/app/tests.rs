@@ -13132,6 +13132,7 @@ async fn inactive_thread_settings_notification_updates_cached_collaboration_mode
     let notification = ThreadSettingsUpdatedNotification {
         thread_id: inactive_thread_id.to_string(),
         thread_settings: ThreadSettings {
+            permission_scope: Some("test-scope".to_string()),
             disabled_plugin_ids: Vec::new(),
             environments: None,
             cwd: test_absolute_path("/tmp/thread-settings").into(),
