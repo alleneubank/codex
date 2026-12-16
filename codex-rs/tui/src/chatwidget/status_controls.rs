@@ -257,7 +257,7 @@ impl ChatWidget {
         let report = Arc::new(StatusReport::new(
             &self.config,
             model.to_owned(),
-            self.confirmed_permissions.as_deref(),
+            self.confirmed_permissions(),
             self.requires_openai_auth && self.quota_source() == Some(RateLimitSource::Account),
             self.thread_id
                 .map(|_| self.config.model_provider_id.as_str()),

@@ -134,6 +134,38 @@ impl InputQueueState {
                 .any(|steer| steer.needs_confirmation)
     }
 
+    /// Whether input the user wrote is still waiting to be sent. Every field is named so a new
+    /// kind of waiting input cannot be added without deciding here whether it waits.
+    pub(super) fn has_waiting_input(&self) -> bool {
+        let Self {
+            // Already handed to the app for sending.
+            awaiting_dispatch: _,
+            startup_submission,
+            queued_user_messages,
+            queued_user_message_history_records: _,
+            user_turn_pending_start: _,
+            pending_user_message_client_id: _,
+            pending_user_message_history_record: _,
+            rejected_steers_queue,
+            rejected_steer_sources: _,
+            rejected_steer_history_records: _,
+            pending_steers,
+            submit_pending_steers_after_interrupt: _,
+            suppress_queue_autosend: _,
+            wait_for_picker: _,
+            picker_handoff: _,
+            resume_handoff: _,
+            transcript_copy: _,
+            rate_limit_recovery_pending: _,
+            recovered_queue: _,
+            recovered_answers: _,
+        } = self;
+        startup_submission.is_some()
+            || !queued_user_messages.is_empty()
+            || !rejected_steers_queue.is_empty()
+            || !pending_steers.is_empty()
+    }
+
     pub(super) fn has_queued_follow_up_messages(&self) -> bool {
         !self.rejected_steers_queue.is_empty() || !self.queued_user_messages.is_empty()
     }

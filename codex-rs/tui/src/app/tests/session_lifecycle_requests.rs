@@ -10627,7 +10627,7 @@ async fn change_directory_scenario() -> Result<()> {
     app.change_working_directory(&mut tui, &mut server, codex_home.path().abs())
         .await;
     assert_eq!(rec(req, "thread/fork").len(), 1);
-    let confirmed = app.chat_widget.confirmed_permissions.as_ref().unwrap();
+    let confirmed = app.chat_widget.confirmed_permissions().unwrap();
     assert!(
         !confirmed
             .profile

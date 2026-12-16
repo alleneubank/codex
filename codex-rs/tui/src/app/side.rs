@@ -933,6 +933,16 @@ impl App {
                 .add_error_message("Wait for permissions to update before forking.".into());
             return Ok(AppRunControl::Continue);
         }
+        // Resolved before anything changes, so a refusal leaves no partial side chat.
+        let selected_profile = match self.fork_permission_selection(parent_thread_id) {
+            Ok(selection) => selection,
+            Err(message) => {
+                self.restore_side_user_message(user_message.take());
+                self.sync_side_thread_ui();
+                self.chat_widget.add_error_message(message.into());
+                return Ok(AppRunControl::Continue);
+            }
+        };
 
         let save_chat =
             (workspace || scrollback) && app_server.can_list_saved_side_chats(parent_thread_id);
@@ -998,7 +1008,7 @@ impl App {
             self.side_fork_config(),
             self.chat_widget.fork_parent_permissions(),
             parent_thread_id,
-            self.selected_server_profile(parent_thread_id),
+            selected_profile,
             if save_chat {
                 SideChatStorage::Attached
             } else {

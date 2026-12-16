@@ -40,32 +40,106 @@ pub(crate) struct ConfirmedPermissions {
     pub(crate) reviewer: codex_protocol::config_types::ApprovalsReviewer,
     pub(crate) cwd: PathUri,
     pub(crate) roots: Vec<PathUri>,
+    /// The server's identity for the thread's resolved permissions and roots, when it publishes
+    /// one. Without it, two snapshots cannot be shown to grant the same scope.
+    pub(crate) scope: Option<String>,
 }
 
-/// The server-confirmed permissions that saved input was queued under.
+/// The parts of a thread's server-confirmed permissions that decide what waiting input may do.
 ///
-/// Saved input is sent automatically only into a thread whose confirmed permissions still equal
-/// these. Both sides come from server snapshots, so local config constraints cannot mask a change.
+/// Waiting input is sent automatically only while these stay equal. `scope` is the server's
+/// identity for the resolved filesystem and network permissions and every root, so a widening
+/// that leaves the profile name unchanged still differs.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct QueuedPermissions {
-    profile: PermissionProfile,
+    scope: String,
     active: Option<ActivePermissionProfile>,
     policy: AskForApproval,
     reviewer: ApprovalsReviewer,
 }
 
-impl From<&ConfirmedPermissions> for QueuedPermissions {
-    fn from(confirmed: &ConfirmedPermissions) -> Self {
+impl QueuedPermissions {
+    /// The permissions a settings snapshot reports, `None` when it carries no scope identity.
+    pub(crate) fn from_settings(
+        settings: &codex_app_server_protocol::ThreadSettings,
+    ) -> Option<Self> {
+        Some(Self {
+            scope: settings.permission_scope.clone()?,
+            active: settings.active_permission_profile.clone().map(Into::into),
+            policy: settings.approval_policy,
+            reviewer: settings.approvals_reviewer.to_core(),
+        })
+    }
+
+    /// The permissions an accepted settings update committed.
+    pub(crate) fn from_applied(
+        applied: &codex_app_server_protocol::AppliedThreadPermissions,
+    ) -> Self {
         Self {
-            profile: confirmed.profile.clone(),
-            active: confirmed.active.clone(),
-            policy: confirmed.policy,
-            reviewer: confirmed.reviewer,
+            scope: applied.permission_scope.clone(),
+            active: applied.active_permission_profile.clone().map(Into::into),
+            policy: applied.approval_policy,
+            reviewer: applied.approvals_reviewer.to_core(),
+        }
+    }
+}
+
+/// What a saved copy of waiting input may be sent under.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum QueuedUnder {
+    /// The thread had no confirmed permissions yet. Its first snapshot establishes them, as it
+    /// does for input waiting in a live view.
+    Unestablished,
+    /// Send automatically only into these permissions.
+    Permissions(QueuedPermissions),
+    /// A permission change was seen while the input waited, or its permissions could not be
+    /// verified. Only the user can send it. Nothing turns this back into `Permissions`.
+    Held,
+}
+
+impl QueuedUnder {
+    /// Records the thread's current permissions, `None` when unverifiable, as seen while the
+    /// input stays saved.
+    pub(crate) fn observe(&mut self, current: Option<QueuedPermissions>) {
+        *self = match (std::mem::replace(self, Self::Held), current) {
+            (Self::Unestablished, Some(current)) => Self::Permissions(current),
+            (Self::Permissions(queued), Some(current)) if queued == current => {
+                Self::Permissions(queued)
+            }
+            (Self::Unestablished | Self::Permissions(_) | Self::Held, _) => Self::Held,
+        };
+    }
+
+    /// Rebinds the saved input to a change this client made itself. A hold stays.
+    pub(crate) fn rebind_to_own_commit(&mut self, committed: QueuedPermissions) {
+        if !matches!(self, Self::Held) {
+            *self = Self::Permissions(committed);
+        }
+    }
+
+    /// Whether the input may be sent automatically into a thread holding `current`, `None`
+    /// when unverifiable.
+    pub(crate) fn permits(&self, current: Option<&QueuedPermissions>) -> bool {
+        match self {
+            Self::Unestablished => true,
+            Self::Permissions(queued) => current == Some(queued),
+            Self::Held => false,
         }
     }
 }
 
 impl ConfirmedPermissions {
+    /// The permissions waiting input is compared on, or `None` when the server published no
+    /// scope identity, so no comparison can prove the scope unchanged.
+    pub(crate) fn compared(&self) -> Option<QueuedPermissions> {
+        Some(QueuedPermissions {
+            scope: self.scope.clone()?,
+            active: self.active.clone(),
+            policy: self.policy,
+            reviewer: self.reviewer,
+        })
+    }
+
     pub(crate) fn approval_label(&self) -> String {
         if self.policy == AskForApproval::OnRequest {
             return match self.reviewer {
@@ -111,6 +185,7 @@ impl ConfirmedPermissions {
             reviewer: settings.approvals_reviewer.to_core(),
             cwd: cwd.clone(),
             roots,
+            scope: settings.permission_scope.clone(),
         })
     }
 }

@@ -71,6 +71,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
         }
         thread_session.confirmed_permissions =
             Some(Arc::new(crate::session_state::ConfirmedPermissions {
+                scope: Some("test-scope".to_string()),
                 block_directory_fork: false,
                 profile: PermissionProfile::read_only(),
                 // A legacy preset is applied locally. The server never confirmed it by name.
@@ -575,7 +576,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             assert!(!app.chat_widget.maybe_send_next_queued_input());
             assert!(app.chat_widget.has_queued_follow_up_messages());
             assert!(history.contains(
-                "Permissions changed since these messages were queued. Check /permissions before sending."
+                "Permissions changed while these messages were waiting. Check /permissions before sending."
             ));
             assert_snapshot!(
                 "restored_conversation",
@@ -801,6 +802,7 @@ async fn reconnect_holds_saved_input_queued_under_other_permissions() -> Result<
             let mut session = test_thread_session(id, cwd.clone());
             session.confirmed_permissions =
                 Some(Arc::new(crate::session_state::ConfirmedPermissions {
+                    scope: Some("test-scope".to_string()),
                     block_directory_fork: false,
                     profile: PermissionProfile::read_only(),
                     active: None,
@@ -920,7 +922,7 @@ async fn reconnect_holds_saved_input_queued_under_other_permissions() -> Result<
         let history = drain_history(&mut app, &mut tui, &mut session, &mut events).await?;
         assert!(
             history.contains(
-                "Permissions changed since these messages were queued. Check /permissions before sending."
+                "Permissions changed while these messages were waiting. Check /permissions before sending."
             ),
             "offscreen={offscreen}: {history}"
         );
@@ -1440,6 +1442,58 @@ async fn interrupt_failure_displays_once_when_replay_beats_live_delivery() -> Re
         source.lock().await.rebase_buffer_after_session_refresh();
         assert!(source.lock().await.buffer.is_empty());
         server.shutdown().await?;
+    }
+    Ok(())
+}
+
+/// Input saved for a thread that is not displayed, in the input map or in the thread's event
+/// channel, is compared at the one point every snapshot for that thread passes. A roots-only
+/// widening holds each copy for good; an unchanged scope does not.
+#[tokio::test]
+async fn offscreen_saved_input_is_held_by_a_roots_only_widening() -> Result<()> {
+    for widened in [false, true] {
+        let (mut app, _events, _ops) = make_test_app_with_channels().await;
+        let thread_id = ThreadId::new();
+        let key = app.selected_backend_id().thread(thread_id);
+        let mut settings = super::app_server_event_targets::tests::test_thread_settings();
+        let original = crate::session_state::QueuedPermissions::from_settings(&settings)
+            .expect("test settings publish a scope");
+        let mut saved = app.chat_widget.capture_thread_input_state().unwrap();
+        saved.queued_under = crate::session_state::QueuedUnder::Permissions(original.clone());
+        app.ensure_thread_channel(thread_id)
+            .store
+            .lock()
+            .await
+            .input_state = Some(saved.clone());
+        app.threads.input_states.insert(key, saved);
+
+        if widened {
+            settings.permission_scope = Some("wider-scope".to_string());
+        }
+        app.apply_thread_settings_to_cached_session(thread_id, &settings)
+            .await;
+        // Returning to the original scope later cannot lift a hold.
+        let settings = super::app_server_event_targets::tests::test_thread_settings();
+        app.apply_thread_settings_to_cached_session(thread_id, &settings)
+            .await;
+        let queued_under = &app.threads.input_states[&key].queued_under;
+        assert_eq!(
+            queued_under.permits(Some(&original)),
+            !widened,
+            "widened={widened}"
+        );
+        let channel_copy = app.threads.thread_event_channels[&thread_id]
+            .store
+            .lock()
+            .await
+            .input_state
+            .clone()
+            .expect("the channel keeps its saved input");
+        assert_eq!(
+            channel_copy.queued_under.permits(Some(&original)),
+            !widened,
+            "event channel copy, widened={widened}"
+        );
     }
     Ok(())
 }
