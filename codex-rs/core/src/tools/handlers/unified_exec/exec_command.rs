@@ -467,6 +467,7 @@ impl CoreToolRuntime for ExecCommandHandler {
         &self,
         invocation: &ToolInvocation,
         result: &dyn crate::tools::context::ToolOutput,
+        _resolved_hooks: &codex_hooks::Hooks,
     ) -> Option<PostToolUsePayload> {
         post_unified_exec_tool_use_payload(invocation, result)
     }

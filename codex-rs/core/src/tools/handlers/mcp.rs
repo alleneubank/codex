@@ -696,6 +696,7 @@ impl CoreToolRuntime for McpHandler {
         &self,
         invocation: &ToolInvocation,
         result: &dyn crate::tools::context::ToolOutput,
+        _resolved_hooks: &codex_hooks::Hooks,
     ) -> Option<PostToolUsePayload> {
         let ToolPayload::Function { .. } = &invocation.payload else {
             return None;
@@ -994,7 +995,7 @@ mod tests {
             environments: Default::default(),
         };
         assert_eq!(
-            handler.post_tool_use_payload(&invocation, &output),
+            handler.post_tool_use_payload(&invocation, &output, &invocation.session.hooks()),
             Some(PostToolUsePayload {
                 tool_cwd: None,
                 tool_name: HookToolName::new("mcp__filesystem__read_file"),

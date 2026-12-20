@@ -248,6 +248,7 @@ impl CoreToolRuntime for CodeModeWaitHandler {
         &self,
         _invocation: &ToolInvocation,
         _result: &dyn ToolOutput,
+        _resolved_hooks: &codex_hooks::Hooks,
     ) -> Option<PostToolUsePayload> {
         // The wait result feeds code-mode control flow, so do not let
         // PostToolUse replace it with model-facing hook feedback.

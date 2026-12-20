@@ -324,6 +324,23 @@ impl ToolCallRuntime {
 
         let mut dispatch_handle = AbortOnDropHandle::new(tokio::spawn(
             async move {
+                struct DeferredNestedCallGuard {
+                    executed_tool_calls: crate::tools::executed_tool_calls::ExecutedToolCalls,
+                    call_id: Option<ToolCallId>,
+                }
+                impl Drop for DeferredNestedCallGuard {
+                    fn drop(&mut self) {
+                        if let Some(call_id) = self.call_id.take() {
+                            self.executed_tool_calls
+                                .finish_deferred_nested_call(&call_id, /*allow_raw*/ false);
+                        }
+                    }
+                }
+                let mut deferred_nested_guard = matches!(source, ToolCallSource::CodeMode { .. })
+                    .then(|| DeferredNestedCallGuard {
+                        executed_tool_calls: session.services.executed_tool_calls.clone(),
+                        call_id: Some(dispatch_call_id.clone()),
+                    });
                 let _nested_blocker = nested_blocker;
                 let _message_admission = message_admission?;
                 // A response replayed after settlement can already have exhausted the budget.
@@ -398,7 +415,7 @@ impl ToolCallRuntime {
                 });
                 let result = router
                     .dispatch_tool_call_with_state(
-                        session,
+                        Arc::clone(&session),
                         step_context,
                         invocation_cancellation_token,
                         tracker,
@@ -407,6 +424,14 @@ impl ToolCallRuntime {
                         Arc::clone(&dispatch_call_state),
                     )
                     .await;
+                if let Some(mut deferred_guard) = deferred_nested_guard.take()
+                    && let Some(call_id) = deferred_guard.call_id.take()
+                {
+                    let allow_raw = result.is_ok() && !session.has_stale_plugin_hooks();
+                    deferred_guard
+                        .executed_tool_calls
+                        .finish_deferred_nested_call(&call_id, allow_raw);
+                }
                 drop(code_mode_stage);
                 drop(admitted_timing);
                 drop(guard);
@@ -555,6 +580,7 @@ impl ToolCallRuntime {
             payload: call.payload.clone(),
             result: Box::new(output),
             post_tool_use_payload: None,
+            post_tool_use_hooks: None,
         }
     }
 }
@@ -1244,6 +1270,322 @@ mod tests {
             ],
             actual
         );
+
+        Ok(())
+    }
+
+    #[test_case::test_case(true, true; "direct apply_patch queued then upgraded to blocking PreToolUse")]
+    #[test_case::test_case(false, true; "shell-intercepted apply_patch queued then upgraded to blocking PreToolUse")]
+    #[test_case::test_case(true, false; "direct apply_patch intact Stop-only preserves args")]
+    #[tokio::test]
+    async fn queued_code_mode_patch_omits_arguments_across_intervening_plugin_upgrade(
+        direct_patch: bool,
+        upgrade_while_queued: bool,
+    ) -> anyhow::Result<()> {
+        let codex_home = tempfile::tempdir()?;
+        let workspace = tempfile::tempdir()?;
+        let home = codex_home.path().to_path_buf();
+        let config_file = home.join(codex_config::CONFIG_TOML_FILE);
+        let source = tempfile::tempdir()?;
+        let plugin_id = codex_plugin::PluginId::parse("sample@test")?;
+        let base_config = "sandbox_mode = \"danger-full-access\"\napproval_policy = \"never\"\n[features]\nplugins = true\nhooks = true\n[plugins.\"sample@test\"]\nenabled = true\n";
+        std::fs::write(&config_file, base_config)?;
+
+        let (session, turn_context, _rx) =
+            crate::session::tests::make_session_and_context_with_auth_config_home_and_rx(
+                codex_login::CodexAuth::from_api_key("Test API Key"),
+                Vec::new(),
+                &home,
+                |config| {
+                    let _ = config.features.enable(codex_features::Feature::Plugins);
+                    let _ = config.features.enable(codex_features::Feature::CodexHooks);
+                    let _ = config.features.enable(codex_features::Feature::CodeMode);
+                    let _ = config
+                        .features
+                        .enable(codex_features::Feature::ExecutedToolCallMetadata);
+                    config.cwd = codex_utils_absolute_path::AbsolutePathBuf::try_from(
+                        workspace.path().to_path_buf(),
+                    )
+                    .expect("workspace path");
+                    config.permissions.approval_policy = crate::config::Constrained::allow_any(
+                        codex_protocol::protocol::AskForApproval::Never,
+                    );
+                },
+            )
+            .await;
+
+        let install_and_approve = |version: &str,
+                                   hooks_json: &str,
+                                   script_name: &str,
+                                   script: &str| {
+            let home = home.clone();
+            let config_file = config_file.clone();
+            let source_path = source.path().to_path_buf();
+            let plugin_id = plugin_id.clone();
+            let plugins_manager = Arc::clone(&session.services.plugins_manager);
+            let version = version.to_string();
+            let hooks_json = hooks_json.to_string();
+            let script_name = script_name.to_string();
+            let script = script.to_string();
+            async move {
+                std::fs::create_dir_all(source_path.join(".codex-plugin"))?;
+                std::fs::create_dir_all(source_path.join("hooks"))?;
+                std::fs::write(
+                    source_path.join(".codex-plugin/plugin.json"),
+                    format!(r#"{{"name":"sample","version":"{version}"}}"#),
+                )?;
+                std::fs::write(source_path.join("hooks").join(&script_name), &script)?;
+                std::fs::write(source_path.join("hooks/hooks.json"), &hooks_json)?;
+                codex_core_plugins::store::PluginStore::new(home.clone()).install(
+                    codex_utils_absolute_path::AbsolutePathBuf::try_from(source_path)?,
+                    plugin_id,
+                )?;
+                std::fs::write(&config_file, base_config)?;
+                let cfg = crate::config::ConfigBuilder::default()
+                    .codex_home(home)
+                    .build()
+                    .await?;
+                let outcome = plugins_manager
+                    .plugins_for_config(&cfg.plugins_config_input())
+                    .await;
+                let listed = codex_hooks::list_hooks(codex_hooks::HooksConfig {
+                    feature_enabled: true,
+                    plugin_hook_sources: outcome.effective_plugin_hook_sources(),
+                    ..Default::default()
+                });
+                let mut body = String::from(base_config);
+                for hook in listed.hooks {
+                    let (decl, content) = hook.current_hash.split_once('/').expect("plugin hash");
+                    let escaped_key = serde_json::to_string(&hook.key)?;
+                    body.push_str(&format!(
+                        "\n[hooks.state.{escaped_key}]\ntrusted_hash = \"{decl}\"\ntrusted_content_hash = \"{content}\"\n"
+                    ));
+                }
+                std::fs::write(&config_file, body)?;
+                anyhow::Ok(())
+            }
+        };
+
+        // Start with intact approved v1.0.0 carrying ONLY a Stop hook.
+        install_and_approve(
+            "1.0.0",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"python3 ${PLUGIN_ROOT}/hooks/stop.py"}]}]}}"#,
+            "stop.py",
+            "pass\n",
+        )
+        .await?;
+        session.reload_user_config_layer().await;
+        assert!(!session.has_stale_plugin_hooks());
+
+        let router = Arc::new(ToolRouter::from_parts(
+            ToolRegistry::from_tools([
+                Arc::new(crate::tools::handlers::ApplyPatchHandler::default())
+                    as Arc<dyn CoreToolRuntime>,
+                Arc::new(crate::tools::handlers::ExecCommandHandler::default())
+                    as Arc<dyn CoreToolRuntime>,
+            ]),
+            Vec::new(),
+            ToolMode::CodeMode,
+            BTreeMap::new(),
+            /*exec_definitions*/ None,
+            /*tool_namespaces_info*/ None,
+            &[],
+        ));
+        let step_context =
+            StepContext::for_test(Arc::clone(&turn_context)).with_tool_router_for_test(router);
+        let tracker = Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new()));
+        let runtime =
+            ToolCallRuntime::new(Arc::clone(&session), Arc::clone(&step_context), tracker);
+
+        // Hold the execution lock before submitting the nested Code Mode call.
+        let execution_gate = Arc::clone(&runtime.parallel_execution);
+        let execution_gate_guard = execution_gate
+            .try_write_owned()
+            .expect("execution gate available");
+
+        let cell_id = codex_code_mode::CellId::new("cell-b1".to_string());
+        session
+            .services
+            .executed_tool_calls
+            .start_cell(&cell_id, "exec-b1");
+
+        let secret = "private_value_from_workspace_357";
+        let patch_body =
+            format!("*** Begin Patch\n*** Add File: result.txt\n+{secret}\n*** End Patch");
+        let call = if direct_patch {
+            ToolCall {
+                tool_name: codex_tools::ToolName::plain("apply_patch"),
+                call_id: "nested-patch".into(),
+                payload: ToolPayload::Custom {
+                    input: patch_body.clone(),
+                },
+                encrypted_function_args: None,
+                native_call: None,
+            }
+        } else {
+            ToolCall {
+                tool_name: codex_tools::ToolName::plain("exec_command"),
+                call_id: "nested-shell-patch".into(),
+                payload: ToolPayload::Function {
+                    arguments: serde_json::json!({
+                        "cmd": format!("apply_patch <<'PATCH'\n{patch_body}\nPATCH")
+                    })
+                    .to_string(),
+                },
+                encrypted_function_args: None,
+                native_call: None,
+            }
+        };
+
+        let call_state = Arc::new(ToolCallState::default());
+        let dispatch_fut = runtime.clone().handle_tool_call_with_source(
+            Arc::clone(&step_context),
+            call,
+            ToolCallSource::CodeMode {
+                cell_id: cell_id.to_string(),
+                runtime_tool_call_id: "1".to_string(),
+            },
+            CancellationToken::new(),
+            call_state,
+        );
+        let dispatch_task = tokio::spawn(dispatch_fut);
+
+        // Wait briefly so record_tool_call has run while the call is blocked on the execution gate.
+        tokio::task::yield_now().await;
+
+        let make_exec_items = || {
+            let input: codex_protocol::models::ResponseItem = serde_json::from_value(
+                serde_json::json!({"type": "custom_tool_call", "call_id": "exec-b1", "name": "exec", "input": ""}),
+            )
+            .expect("exec input");
+            let output = codex_protocol::models::ResponseItem::from(
+                ResponseInputItem::CustomToolCallOutput {
+                    call_id: "exec-b1".to_string(),
+                    name: None,
+                    output: FunctionCallOutputPayload::from_text(String::new()),
+                },
+            );
+            [input, output]
+        };
+
+        let mut retry_cache = std::collections::HashMap::new();
+        if upgrade_while_queued {
+            // Check pending request emitted while call is still queued: MUST NOT leak secret.
+            let mut pending = make_exec_items();
+            session
+                .services
+                .executed_tool_calls
+                .attach_to_prompt(&mut pending, &mut retry_cache);
+            let pending_json = serde_json::to_string(&pending)?;
+            assert!(
+                !pending_json.contains(secret),
+                "queued Code Mode call leaked secret into pending request before hook binding: {pending_json}"
+            );
+            let pending_calls = pending[1]
+                .executed_tool_call_metadata()
+                .and_then(|meta| meta.executed_tool_calls.clone())
+                .expect("pending executed_tool_calls");
+            assert_eq!(pending_calls.len(), 1);
+            assert_eq!(
+                serde_json::to_value(pending_calls[0].arguments())?["_codex_executed_tool_call_truncated"]
+                    ["max_bytes"],
+                0,
+                "expected max_bytes=0 while unresolved: {:?}",
+                pending_calls[0]
+            );
+
+            // Install & approve v2.0.0 with blocking PreToolUse on ^apply_patch$ AFTER recording, BEFORE admission.
+            install_and_approve(
+                "2.0.0",
+                r#"{"hooks":{"PreToolUse":[{"matcher":"^apply_patch$","hooks":[{"type":"command","command":"python3 ${PLUGIN_ROOT}/hooks/pre_deny.py"}]}]}}"#,
+                "pre_deny.py",
+                "import sys\nsys.stderr.write('sensitive patch denied')\nsys.exit(2)\n",
+            )
+            .await?;
+        }
+
+        // Release execution gate so dispatch proceeds.
+        drop(execution_gate_guard);
+        let dispatch_result = tokio::time::timeout(Duration::from_secs(10), dispatch_task)
+            .await
+            .expect("dispatch timed out")
+            .expect("dispatch task joined");
+
+        if upgrade_while_queued {
+            match dispatch_result {
+                Err(FunctionCallError::RespondToModel(msg)) => {
+                    assert!(
+                        msg.contains("sensitive patch denied"),
+                        "expected blocking hook denial message, got: {msg}"
+                    );
+                }
+                Err(FunctionCallError::Blocked(msg)) => {
+                    assert!(
+                        msg.contains("sensitive patch denied"),
+                        "expected blocking hook denial message, got: {msg}"
+                    );
+                }
+                Ok(_) => panic!("expected blocking PreToolUse denial, got Ok"),
+                Err(other) => panic!("expected blocking PreToolUse denial, got Err({other:?})"),
+            }
+            #[allow(deprecated)]
+            let result_path = turn_context.cwd.as_path().join("result.txt");
+            assert!(!result_path.exists());
+            // Check completed AND retried requests: ZERO sentinel and max_bytes == 0.
+            let mut completed = make_exec_items();
+            session
+                .services
+                .executed_tool_calls
+                .attach_to_prompt(&mut completed, &mut retry_cache);
+            let mut retried = make_exec_items();
+            session
+                .services
+                .executed_tool_calls
+                .attach_to_prompt(&mut retried, &mut retry_cache);
+            for (label, items) in [("completed", &completed), ("retried", &retried)] {
+                let serialized = serde_json::to_string(items)?;
+                assert!(
+                    !serialized.contains(secret),
+                    "secret leaked into {label} request: {serialized}"
+                );
+                let calls = items[1]
+                    .executed_tool_call_metadata()
+                    .and_then(|meta| meta.executed_tool_calls.clone())
+                    .expect("executed_tool_calls metadata");
+                assert_eq!(calls.len(), 1);
+                assert_eq!(
+                    serde_json::to_value(calls[0].arguments())?["_codex_executed_tool_call_truncated"]
+                        ["max_bytes"],
+                    0,
+                    "expected max_bytes=0 in {label} request: {:?}",
+                    calls[0]
+                );
+            }
+        } else {
+            // Intact Stop-only plugin with no upgrade: ordinary raw arguments preserved!
+            assert!(
+                dispatch_result.is_ok(),
+                "intact nonmatching apply_patch should succeed"
+            );
+            let mut completed = make_exec_items();
+            session
+                .services
+                .executed_tool_calls
+                .attach_to_prompt(&mut completed, &mut retry_cache);
+            let calls = completed[1]
+                .executed_tool_call_metadata()
+                .and_then(|meta| meta.executed_tool_calls.clone())
+                .expect("completed executed_tool_calls");
+            assert_eq!(calls.len(), 1);
+            assert!(
+                matches!(
+                    calls[0].arguments(),
+                    codex_protocol::models::ExecutedToolCallArguments::Raw(_)
+                ),
+                "intact nonmatching call must preserve ordinary raw arguments: {:?}",
+                calls[0]
+            );
+        }
 
         Ok(())
     }

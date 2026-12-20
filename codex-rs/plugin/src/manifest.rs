@@ -22,6 +22,7 @@ pub struct PluginManifestPaths<Resource> {
     pub mcp_servers: Option<PluginManifestMcpServers<Resource>>,
     pub apps: Option<Resource>,
     pub hooks: Option<PluginManifestHooks<Resource>>,
+    pub hook_manifest_errors: Vec<String>,
 }
 
 /// MCP server declarations embedded in or referenced by a plugin manifest.
@@ -110,6 +111,7 @@ impl<Resource> PluginManifest<Resource> {
             mcp_servers,
             apps,
             hooks,
+            hook_manifest_errors,
         } = paths;
         let hooks = match hooks {
             Some(PluginManifestHooks::Paths(paths)) => Some(PluginManifestHooks::Paths(
@@ -187,6 +189,7 @@ impl<Resource> PluginManifest<Resource> {
                 mcp_servers,
                 apps: apps.map(&mut map).transpose()?,
                 hooks,
+                hook_manifest_errors,
             },
             interface,
         })

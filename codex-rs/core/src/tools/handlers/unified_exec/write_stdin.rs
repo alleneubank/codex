@@ -158,6 +158,7 @@ impl CoreToolRuntime for WriteStdinHandler {
         &self,
         invocation: &ToolInvocation,
         result: &dyn crate::tools::context::ToolOutput,
+        _resolved_hooks: &codex_hooks::Hooks,
     ) -> Option<PostToolUsePayload> {
         // A `write_stdin` poll can observe final completion for the original
         // `exec_command`; emit that command's matching Bash PostToolUse.

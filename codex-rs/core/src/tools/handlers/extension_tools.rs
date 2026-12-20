@@ -448,7 +448,12 @@ mod tests {
             })
         );
         assert_eq!(
-            CoreToolRuntime::post_tool_use_payload(&handler, &invocation, &output),
+            CoreToolRuntime::post_tool_use_payload(
+                &handler,
+                &invocation,
+                &output,
+                &invocation.session.hooks(),
+            ),
             Some(PostToolUsePayload {
                 tool_cwd: None,
                 tool_name: HookToolName::new("extension_echo"),

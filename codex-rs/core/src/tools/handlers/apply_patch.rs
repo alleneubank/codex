@@ -405,6 +405,7 @@ impl CoreToolRuntime for ApplyPatchHandler {
         &self,
         invocation: &ToolInvocation,
         result: &dyn crate::tools::context::ToolOutput,
+        _resolved_hooks: &codex_hooks::Hooks,
     ) -> Option<PostToolUsePayload> {
         let tool_response =
             result.post_tool_use_response(&invocation.call_id, &invocation.payload)?;

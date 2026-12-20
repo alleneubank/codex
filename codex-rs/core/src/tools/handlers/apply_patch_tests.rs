@@ -88,7 +88,7 @@ async fn post_tool_use_payload_uses_patch_input_and_tool_output() {
     let handler = ApplyPatchHandler::default();
 
     assert_eq!(
-        handler.post_tool_use_payload(&invocation, &output),
+        handler.post_tool_use_payload(&invocation, &output, &invocation.session.hooks()),
         Some(PostToolUsePayload {
             tool_cwd: None,
             tool_name: HookToolName::apply_patch(),

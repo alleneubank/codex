@@ -254,6 +254,12 @@ impl Drop for DirectCallPermit {
     }
 }
 
+struct DeferredNestedCall {
+    cell_id: CellId,
+    raw: ExecutedToolCall,
+    saw_blocking_pre_tool_use: bool,
+}
+
 #[derive(Default)]
 struct ExecutedToolCallRecorderState {
     include_general_metadata: bool,
@@ -265,6 +271,8 @@ struct ExecutedToolCallRecorderState {
     cells: HashMap<CellId, RecordedCell>,
     output_cells: HashMap<String, CellId>,
     retained_calls: HashMap<(std::mem::Discriminant<ResponseItem>, String), RetainedToolCalls>,
+    // Unpublishable raw arguments held off pending_calls until dispatch binds blocking PreToolUse decisions.
+    deferred_raw_nested_calls: HashMap<ToolCallId, DeferredNestedCall>,
     pending_nested_calls: usize,
     seen_ids: SeenIds,
     // Keep nested IDs separate so this conservative filter cannot change existing completeness.
@@ -370,6 +378,8 @@ impl ExecutedToolCallRecorderState {
     }
 
     fn invalidate_cell(&mut self, cell_id: &CellId) {
+        self.deferred_raw_nested_calls
+            .retain(|_, deferred| deferred.cell_id != *cell_id);
         if let Some(cell) = self.cells.get_mut(cell_id) {
             cell.completion = CellCompletion::Incomplete;
             cell.invalidate_binding(&self.body_turn);
@@ -829,6 +839,7 @@ impl ExecutedToolCalls {
             }
             ToolCallSource::CodeMode { cell_id, .. } => {
                 let (mut recorded_call, original_bytes) = recorded_call(call);
+                let mut defer_raw: Option<ExecutedToolCall> = None;
                 if call.tool_name.is_default_namespace()
                     && matches!(call.tool_name.name.as_str(), "exec_command" | "apply_patch")
                 {
@@ -840,27 +851,83 @@ impl ExecutedToolCalls {
                     if call.tool_name.name == "exec_command" {
                         names.push(shell.name());
                     }
-                    if with_environment_hooks(
+                    let blocking_now = with_environment_hooks(
                         session,
                         &step_context.turn,
                         &step_context.environments,
                     )
-                    .has_blocking_pre_tool_use(&names)
-                    {
+                    .has_blocking_pre_tool_use(&names);
+                    let can_refresh_plugin_hooks = session.has_stale_plugin_hooks()
+                        || (session.isolation != codex_extension_api::SessionIsolation::Explicit
+                            && session.hooks().has_admitted_plugin_hooks());
+                    if blocking_now {
                         recorded_call = ExecutedToolCall::truncated(
                             recorded_call.name,
                             original_bytes,
                             /*max_bytes*/ 0,
                         );
+                    } else if can_refresh_plugin_hooks {
+                        // Keep unresolved arguments out of publishable metadata until
+                        // dispatch binds its blocking PreToolUse decisions.
+                        let raw = recorded_call;
+                        recorded_call = ExecutedToolCall::truncated(
+                            raw.name.clone(),
+                            original_bytes,
+                            /*max_bytes*/ 0,
+                        );
+                        defer_raw = Some(raw);
                     }
                 }
+                let cell_id = CellId::new(cell_id.clone());
                 self.record_nested_tool_call(
-                    CellId::new(cell_id.clone()),
+                    cell_id.clone(),
                     call.call_id.clone(),
                     recorded_call,
                     original_bytes,
                 );
+                if let Some(raw) = defer_raw {
+                    let mut state = self.lock_state();
+                    if let Some(state) = state.as_mut() {
+                        state.deferred_raw_nested_calls.insert(
+                            call.call_id.clone(),
+                            DeferredNestedCall {
+                                cell_id,
+                                raw,
+                                saw_blocking_pre_tool_use: false,
+                            },
+                        );
+                    }
+                }
             }
+        }
+    }
+
+    pub(crate) fn mark_nested_call_blocking_pre_tool_use(&self, call_id: &str) {
+        let mut state = self.lock_state();
+        let Some(state) = state.as_mut() else {
+            return;
+        };
+        let key: ToolCallId = call_id.to_owned().into();
+        if let Some(deferred) = state.deferred_raw_nested_calls.get_mut(&key) {
+            deferred.saw_blocking_pre_tool_use = true;
+        }
+    }
+
+    pub(crate) fn finish_deferred_nested_call(&self, call_id: &ToolCallId, allow_raw: bool) {
+        let mut state = self.lock_state();
+        let Some(state) = state.as_mut() else {
+            return;
+        };
+        let Some(deferred) = state.deferred_raw_nested_calls.remove(call_id) else {
+            return;
+        };
+        if !allow_raw || deferred.saw_blocking_pre_tool_use {
+            return;
+        }
+        if let Some(cell) = state.cells.get_mut(&deferred.cell_id)
+            && let Some(slot) = cell.pending_calls.get_mut(call_id)
+        {
+            *slot = deferred.raw;
         }
     }
 

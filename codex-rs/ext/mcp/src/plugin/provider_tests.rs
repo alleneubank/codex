@@ -437,6 +437,7 @@ fn resolved_plugin(
                 mcp_servers,
                 apps: None,
                 hooks: None,
+                hook_manifest_errors: Vec::new(),
             },
             interface: None,
         },

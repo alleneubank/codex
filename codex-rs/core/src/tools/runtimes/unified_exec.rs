@@ -338,7 +338,8 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                 {
                     let timeout = ctx
                         .session
-                        .hooks()
+                        .hooks_for_dispatch()
+                        .await
                         .max_permission_request_timeout()
                         .saturating_add(GUARDIAN_REVIEW_TIMEOUT)
                         .saturating_add(REMOTE_NETWORK_POLICY_DECISION_MARGIN);

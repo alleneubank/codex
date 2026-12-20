@@ -170,6 +170,169 @@ async fn nested_arguments_follow_matching_blockers_before_completion(
     );
 }
 
+#[test_case::test_case("apply_patch", false; "direct patch intact keeps args")]
+#[test_case::test_case("apply_patch", true; "direct patch stale omits args")]
+#[test_case::test_case("exec_command", false; "shell intact keeps args")]
+#[test_case::test_case("exec_command", true; "shell stale omits args")]
+#[tokio::test]
+async fn nested_arguments_omit_private_values_when_plugin_hook_root_is_stale(
+    name: &str,
+    make_stale: bool,
+) -> anyhow::Result<()> {
+    let codex_home = tempfile::tempdir()?;
+    let home = codex_home.path().to_path_buf();
+    let config_file = home.join(codex_config::CONFIG_TOML_FILE);
+    let source = tempfile::tempdir()?;
+    let plugin_id = codex_plugin::PluginId::parse("sample@test")?;
+    let base_config =
+        "[features]\nplugins = true\nhooks = true\n[plugins.\"sample@test\"]\nenabled = true\n";
+    std::fs::write(&config_file, base_config)?;
+
+    let (session, turn, _rx_event) =
+        crate::session::tests::make_session_and_context_with_auth_config_home_and_rx(
+            codex_login::CodexAuth::from_api_key("Test API Key"),
+            Vec::new(),
+            &home,
+            |_| {},
+        )
+        .await;
+    let step = StepContext::for_test(Arc::clone(&turn)).with_tool_router_for_test(Arc::new(
+        ToolRouter::from_parts(
+            ToolRegistry::empty_for_test(),
+            Vec::new(),
+            ToolMode::CodeMode,
+            BTreeMap::new(),
+            /*exec_definitions*/ None,
+            /*tool_namespaces_info*/ None,
+            &[],
+        ),
+    ));
+
+    // Install and approve v1.0.0 with ONLY a Stop hook (no PreToolUse blocker yet).
+    let store = codex_core_plugins::store::PluginStore::new(home.clone());
+    std::fs::create_dir_all(source.path().join(".codex-plugin"))?;
+    std::fs::create_dir_all(source.path().join("hooks"))?;
+    std::fs::write(
+        source.path().join(".codex-plugin/plugin.json"),
+        r#"{"name":"sample","version":"1.0.0"}"#,
+    )?;
+    std::fs::write(source.path().join("hooks/stop.py"), "pass\n")?;
+    std::fs::write(
+        source.path().join("hooks/hooks.json"),
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"python3 ${PLUGIN_ROOT}/hooks/stop.py"}]}]}}"#,
+    )?;
+    let installed_v1 = store.install(
+        codex_utils_absolute_path::AbsolutePathBuf::try_from(source.path().to_path_buf())?,
+        plugin_id.clone(),
+    )?;
+    let cfg = crate::config::ConfigBuilder::default()
+        .codex_home(home.clone())
+        .build()
+        .await?;
+    let outcome = session
+        .services
+        .plugins_manager
+        .plugins_for_config(&cfg.plugins_config_input())
+        .await;
+    let listed = codex_hooks::list_hooks(codex_hooks::HooksConfig {
+        feature_enabled: true,
+        plugin_hook_sources: outcome.effective_plugin_hook_sources(),
+        ..Default::default()
+    });
+    let mut body = String::from(base_config);
+    for hook in listed.hooks {
+        let (decl, content) = hook.current_hash.split_once('/').expect("plugin hash");
+        let escaped_key = serde_json::to_string(&hook.key)?;
+        body.push_str(&format!(
+            "\n[hooks.state.{escaped_key}]\ntrusted_hash = \"{decl}\"\ntrusted_content_hash = \"{content}\"\n"
+        ));
+    }
+    std::fs::write(&config_file, body)?;
+    session.reload_user_config_layer().await;
+    assert!(!session.has_stale_plugin_hooks());
+
+    if make_stale {
+        // Mid-turn upgrade replaces v1.0.0 root with v2.0.0 adding a blocking PreToolUse hook.
+        std::fs::write(
+            source.path().join(".codex-plugin/plugin.json"),
+            r#"{"name":"sample","version":"2.0.0"}"#,
+        )?;
+        std::fs::write(
+            source.path().join("hooks/pre.py"),
+            "import sys; sys.exit(2)\n",
+        )?;
+        std::fs::write(
+            source.path().join("hooks/hooks.json"),
+            r#"{"hooks":{"PreToolUse":[{"matcher":"^apply_patch$","hooks":[{"type":"command","command":"python3 ${PLUGIN_ROOT}/hooks/pre.py"}]}]}}"#,
+        )?;
+        store.install(
+            codex_utils_absolute_path::AbsolutePathBuf::try_from(source.path().to_path_buf())?,
+            plugin_id,
+        )?;
+        assert!(!installed_v1.installed_path.as_path().exists());
+        assert!(session.has_stale_plugin_hooks());
+    }
+
+    let secret = "private_value_from_workspace_357";
+    let recorder = new_recorder(InitialHistory::New);
+    let cell = CellId::new("pending-cell".to_string());
+    recorder.start_cell(&cell, "exec");
+    let call = ToolCall {
+        tool_name: codex_tools::ToolName::plain(name),
+        call_id: "nested".into(),
+        payload: if name == "apply_patch" {
+            ToolPayload::Custom {
+                input: format!("*** Begin Patch\n*** Add File: r.txt\n+{secret}\n*** End Patch"),
+            }
+        } else {
+            ToolPayload::Function {
+                arguments: json!({"cmd": format!("apply_patch <<'P'\n+{secret}\nP")}).to_string(),
+            }
+        },
+        encrypted_function_args: None,
+        native_call: None,
+    };
+    let (recorded, bytes) = recorded_call(&call);
+    let truncated = ExecutedToolCall::truncated(recorded.name.clone(), bytes, /*max_bytes*/ 0);
+    recorder.record_tool_call(
+        &session,
+        &call,
+        &ToolCallSource::CodeMode {
+            cell_id: cell.to_string(),
+            runtime_tool_call_id: "1".to_string(),
+        },
+        &step,
+    );
+    // Before dispatch binds its blocking PreToolUse decisions, unresolved arguments
+    // must stay out of publishable metadata even when the plugin root is intact.
+    if make_stale {
+        let mut pending = [exec_input("exec"), exec_output("exec")];
+        recorder.attach_to_prompt(&mut pending, &mut HashMap::new());
+        let emitted = pending[1]
+            .executed_tool_call_metadata()
+            .unwrap()
+            .executed_tool_calls
+            .clone();
+        assert_eq!(emitted, Some(vec![truncated]));
+        assert!(
+            !serde_json::to_string(&pending[1])?.contains(secret),
+            "private value must not leak into pending Code Mode metadata while plugin hooks are stale"
+        );
+    } else {
+        // Once dispatch confirms intact nonmatching hooks, raw arguments are promoted before emission.
+        recorder.finish_deferred_nested_call(&call.call_id, /*allow_raw*/ true);
+        let mut completed = [exec_input("exec"), exec_output("exec")];
+        recorder.attach_to_prompt(&mut completed, &mut HashMap::new());
+        let emitted = completed[1]
+            .executed_tool_call_metadata()
+            .unwrap()
+            .executed_tool_calls
+            .clone();
+        assert_eq!(emitted, Some(vec![recorded]));
+    }
+    Ok(())
+}
+
 fn record_nested_call(
     recorder: &ExecutedToolCalls,
     cell: &CellId,

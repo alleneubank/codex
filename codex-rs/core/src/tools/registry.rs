@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::function_tool::FunctionCallError;
 use crate::function_tool::OrCancelToolExt;
-use crate::hook_environment_executor::with_tool_environment_hooks;
+use crate::hook_environment_executor::attach_environment_hooks;
 use crate::hook_runtime::PreToolUseHookResult;
 use crate::hook_runtime::record_additional_contexts;
 use crate::hook_runtime::run_post_tool_use_hooks;
@@ -159,8 +159,9 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
         &self,
         invocation: &ToolInvocation,
         result: &dyn ToolOutput,
+        resolved_hooks: &codex_hooks::Hooks,
     ) -> Option<PostToolUsePayload> {
-        function_post_tool_use_payload(invocation, result)
+        function_post_tool_use_payload(invocation, result, resolved_hooks)
     }
 
     fn pre_tool_use_payload(&self, invocation: &ToolInvocation) -> Option<PreToolUsePayload> {
@@ -321,6 +322,7 @@ pub(crate) struct AnyToolResult {
     pub(crate) payload: ToolPayload,
     pub(crate) result: Box<dyn ToolOutput>,
     pub(crate) post_tool_use_payload: Option<PostToolUsePayload>,
+    pub(crate) post_tool_use_hooks: Option<Arc<codex_hooks::Hooks>>,
 }
 
 impl AnyToolResult {
@@ -1046,6 +1048,7 @@ impl ToolRegistry {
                     message: format!("aborted before handler start: {reason}"),
                 }),
                 post_tool_use_payload: None,
+                post_tool_use_hooks: None,
             };
             dispatch_trace.record_result(&invocation, &result, ExecutionStatus::Aborted);
             notify_tool_finish_if_unclaimed(
@@ -1129,12 +1132,15 @@ impl ToolRegistry {
             drop(invocation_guard);
             notify_tool_finish_if_unclaimed(&invocation, call_state.as_deref(), outcome).await;
         };
-        let payload = if success && let Ok(output) = &mut result {
-            output.post_tool_use_payload.take()
+        let (payload, post_tool_use_hooks) = if success && let Ok(output) = &mut result {
+            (
+                output.post_tool_use_payload.take(),
+                output.post_tool_use_hooks.take(),
+            )
         } else {
-            None
+            (None, None)
         };
-        let post = apply_post_tool_use(&invocation, payload);
+        let post = apply_post_tool_use(&invocation, payload, post_tool_use_hooks);
         let post_tool_use_outcome = if let Ok(output) = &mut result
             && output.result.committed_tool_name().is_some()
         {
@@ -1223,13 +1229,19 @@ async fn handle_any_tool(
     }
     let tool = registered_tool.runtime.as_ref();
     let output = tool.handle(invocation.clone()).await?;
-    let post_tool_use_payload =
-        CoreToolRuntime::post_tool_use_payload(tool, &invocation, output.as_ref());
+    let post_tool_use_hooks = invocation.session.hooks_for_dispatch().await;
+    let post_tool_use_payload = CoreToolRuntime::post_tool_use_payload(
+        tool,
+        &invocation,
+        output.as_ref(),
+        &post_tool_use_hooks,
+    );
     let result = AnyToolResult {
         call_id,
         payload,
         result: output,
         post_tool_use_payload,
+        post_tool_use_hooks: Some(post_tool_use_hooks),
     };
     super::user_messaging::capture_delivery(registered_tool, &invocation, &result, call_state);
     if result.result.contains_external_context()
@@ -1307,6 +1319,7 @@ pub(crate) async fn apply_pre_tool_use(
 async fn apply_post_tool_use(
     invocation: &ToolInvocation,
     payload: Option<PostToolUsePayload>,
+    resolved_hooks: Option<Arc<codex_hooks::Hooks>>,
 ) -> Result<Option<codex_hooks::PostToolUseOutcome>, FunctionCallError> {
     let Some(payload) = payload else {
         return Ok(None);
@@ -1316,6 +1329,7 @@ async fn apply_post_tool_use(
         invocation.step_context.as_ref(),
         payload,
         &invocation.environments.hook_ids(),
+        resolved_hooks,
     )
     .or_cancel_tool(&invocation.cancellation_token)
     .await?;
@@ -1332,6 +1346,7 @@ async fn apply_post_tool_use(
 fn function_post_tool_use_payload(
     invocation: &ToolInvocation,
     result: &dyn ToolOutput,
+    resolved_hooks: &codex_hooks::Hooks,
 ) -> Option<PostToolUsePayload> {
     let ToolPayload::Function { arguments } = &invocation.payload else {
         return None;
@@ -1341,7 +1356,8 @@ fn function_post_tool_use_payload(
         return None;
     }
     let tool_name = function_hook_tool_name(&invocation.tool_name);
-    let hooks = with_tool_environment_hooks(
+    let hooks = attach_environment_hooks(
+        resolved_hooks,
         &invocation.session,
         &invocation.step_context.turn,
         &invocation.step_context.environments,
