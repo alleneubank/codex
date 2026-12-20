@@ -96,6 +96,7 @@ impl MarketplacePluginManifestFallback {
             mcp_servers: None,
             apps: None,
             hooks: None,
+            hook_manifest_errors: Vec::new(),
         };
         if let Some(interface) = manifest.interface.as_mut() {
             interface.composer_icon = None;

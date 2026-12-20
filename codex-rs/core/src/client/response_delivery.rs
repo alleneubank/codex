@@ -103,16 +103,23 @@ impl ResponseDelivery {
                 return tx.send(event.into()).await.is_ok();
             }
         };
-        let hooks = self.attempt.as_mut().and_then(|attempt| {
+        let hook_output = if let Some(attempt) = self.attempt.as_mut() {
             let owner = attempt.owner_cancellation.clone();
-            attempt.start_post_hooks(report).map(|hooks| (owner, hooks))
-        });
-        let hook_output = if let Some((owner, hooks)) = hooks {
-            tokio::select! {
+            let hooks = tokio::select! {
                 biased;
                 () = tx.closed() => return false,
                 () = owner.cancelled() => return false,
-                output = hooks => output,
+                hooks = attempt.start_post_hooks(report) => hooks,
+            };
+            if let Some(hooks) = hooks {
+                tokio::select! {
+                    biased;
+                    () = tx.closed() => return false,
+                    () = owner.cancelled() => return false,
+                    output = hooks => output,
+                }
+            } else {
+                Default::default()
             }
         } else {
             Default::default()
@@ -183,9 +190,15 @@ impl ResponseDelivery {
             return;
         };
         let owner = attempt.owner_cancellation.clone();
-        if let Some(hooks) = attempt.start_post_hooks(ModelRequestHookEvent::failed(
-            &CodexErr::Stream("stream closed before response.completed".into()),
-        )) {
+        let hooks = tokio::select! {
+            biased;
+            () = tx.closed() => return,
+            () = owner.cancelled() => return,
+            hooks = attempt.start_post_hooks(ModelRequestHookEvent::failed(
+                &CodexErr::Stream("stream closed before response.completed".into()),
+            )) => hooks,
+        };
+        if let Some(hooks) = hooks {
             tokio::select! {
                 biased;
                 () = tx.closed() => {}

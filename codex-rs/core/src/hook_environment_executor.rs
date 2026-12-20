@@ -71,6 +71,39 @@ pub(crate) fn with_tool_environment_hooks(
     )
 }
 
+pub(crate) async fn with_environment_hooks_for_dispatch(
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    environments: &TurnEnvironmentSnapshot,
+) -> Hooks {
+    with_tool_environment_hooks_for_dispatch(
+        session,
+        turn,
+        environments,
+        /*target_environments*/ &[],
+        /*tool_cwd*/ None,
+    )
+    .await
+}
+
+pub(crate) async fn with_tool_environment_hooks_for_dispatch(
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    environments: &TurnEnvironmentSnapshot,
+    target_environments: &[&str],
+    tool_cwd: Option<&PathUri>,
+) -> Hooks {
+    let hooks = session.hooks_for_dispatch().await;
+    attach_environment_hooks(
+        &hooks,
+        session,
+        turn,
+        environments,
+        target_environments,
+        tool_cwd,
+    )
+}
+
 pub(crate) fn attach_environment_hooks(
     hooks: &Hooks,
     session: &Arc<Session>,

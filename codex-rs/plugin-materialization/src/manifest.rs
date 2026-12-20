@@ -377,6 +377,7 @@ fn resolve_raw_plugin_manifest(
 
         has_fields.then_some(interface)
     });
+    let (hooks, hook_manifest_errors) = resolve_manifest_hooks(plugin_root, hooks);
     Ok(codex_plugin::manifest::PluginManifest {
         name,
         version,
@@ -390,7 +391,8 @@ fn resolve_raw_plugin_manifest(
             ),
             mcp_servers: resolve_manifest_mcp_servers(plugin_root, mcp_servers),
             apps: resolve_manifest_path(plugin_root, "apps", apps.as_deref()),
-            hooks: resolve_manifest_hooks(plugin_root, hooks),
+            hooks,
+            hook_manifest_errors,
         },
         interface,
     })
@@ -407,18 +409,41 @@ fn path_uri_json_error(error: impl std::fmt::Display) -> serde_json::Error {
 fn resolve_manifest_hooks(
     plugin_root: &PathUri,
     hooks: Option<RawPluginManifestHooks>,
-) -> Option<codex_plugin::manifest::PluginManifestHooks<PathUri>> {
-    match hooks? {
+) -> (
+    Option<codex_plugin::manifest::PluginManifestHooks<PathUri>>,
+    Vec<String>,
+) {
+    let Some(hooks) = hooks else {
+        return (None, Vec::new());
+    };
+    let mut errors = Vec::new();
+    let resolved = match hooks {
         RawPluginManifestHooks::Path(path) => {
-            resolve_manifest_path(plugin_root, "hooks", Some(&path))
-                .map(|path| codex_plugin::manifest::PluginManifestHooks::Paths(vec![path]))
+            match resolve_manifest_path_result(plugin_root, "hooks", &path) {
+                Ok(path) => Some(codex_plugin::manifest::PluginManifestHooks::Paths(vec![
+                    path,
+                ])),
+                Err(message) => {
+                    tracing::warn!("{message}");
+                    errors.push(message);
+                    None
+                }
+            }
         }
         RawPluginManifestHooks::Paths(paths) => {
-            let hooks = paths
-                .iter()
-                .filter_map(|path| resolve_manifest_path(plugin_root, "hooks", Some(path)))
-                .collect::<Vec<_>>();
-            (!hooks.is_empty()).then_some(codex_plugin::manifest::PluginManifestHooks::Paths(hooks))
+            let mut resolved_paths = Vec::new();
+            for path in &paths {
+                match resolve_manifest_path_result(plugin_root, "hooks", path) {
+                    Ok(path) => resolved_paths.push(path),
+                    Err(message) => {
+                        tracing::warn!("{message}");
+                        errors.push(message);
+                    }
+                }
+            }
+            (!resolved_paths.is_empty()).then_some(
+                codex_plugin::manifest::PluginManifestHooks::Paths(resolved_paths),
+            )
         }
         RawPluginManifestHooks::Inline(hooks) => {
             Some(codex_plugin::manifest::PluginManifestHooks::Inline(vec![
@@ -428,13 +453,16 @@ fn resolve_manifest_hooks(
         RawPluginManifestHooks::InlineList(hooks) => (!hooks.is_empty())
             .then_some(codex_plugin::manifest::PluginManifestHooks::Inline(hooks)),
         RawPluginManifestHooks::Invalid(value) => {
-            tracing::warn!(
+            let message = format!(
                 "ignoring hooks: expected a string, string array, object, or object array; found {}",
                 json_value_type(&value)
             );
+            tracing::warn!("{message}");
+            errors.push(message);
             None
         }
-    }
+    };
+    (resolved, errors)
 }
 
 fn resolve_manifest_mcp_servers(
@@ -613,13 +641,30 @@ fn resolve_manifest_path(
     if path.is_empty() {
         return None;
     }
+    match resolve_manifest_path_result(plugin_root, field, path) {
+        Ok(resolved) => Some(resolved),
+        Err(message) => {
+            tracing::warn!("{message}");
+            None
+        }
+    }
+}
+
+fn resolve_manifest_path_result(
+    plugin_root: &PathUri,
+    field: &'static str,
+    path: &str,
+) -> Result<PathUri, String> {
+    if path.is_empty() {
+        return Err(format!("ignoring {field}: path must not be empty"));
+    }
     let Some(relative_path) = path.strip_prefix("./") else {
-        tracing::warn!("ignoring {field}: path must start with `./` relative to plugin root");
-        return None;
+        return Err(format!(
+            "ignoring {field}: path must start with `./` relative to plugin root"
+        ));
     };
     if relative_path.is_empty() {
-        tracing::warn!("ignoring {field}: path must not be `./`");
-        return None;
+        return Err(format!("ignoring {field}: path must not be `./`"));
     }
 
     let convention = plugin_root.infer_path_convention();
@@ -632,30 +677,27 @@ fn resolve_manifest_path(
         }
     };
     if has_parent_component {
-        tracing::warn!("ignoring {field}: path must not contain '..'");
-        return None;
+        return Err(format!("ignoring {field}: path must not contain '..'"));
     }
 
     let has_windows_root = convention == Some(PathConvention::Windows)
         && (relative_path.starts_with('\\')
             || matches!(relative_path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()));
     if relative_path.starts_with('/') || has_windows_root {
-        tracing::warn!("ignoring {field}: path must stay within the plugin root");
-        return None;
+        return Err(format!(
+            "ignoring {field}: path must stay within the plugin root"
+        ));
     }
 
-    let resolved = match plugin_root.join(relative_path) {
-        Ok(resolved) => resolved,
-        Err(err) => {
-            tracing::warn!("ignoring {field}: path must resolve under plugin root: {err}");
-            return None;
-        }
-    };
+    let resolved = plugin_root
+        .join(relative_path)
+        .map_err(|err| format!("ignoring {field}: path must resolve under plugin root: {err}"))?;
     if !resolved.starts_with(plugin_root) {
-        tracing::warn!("ignoring {field}: path must stay within the plugin root");
-        return None;
+        return Err(format!(
+            "ignoring {field}: path must stay within the plugin root"
+        ));
     }
-    Some(resolved)
+    Ok(resolved)
 }
 
 #[cfg(test)]
@@ -958,6 +1000,7 @@ mod tests {
                     hooks: Some(PluginManifestHooks::Paths(vec![
                         plugin_root.join("hooks.json").expect("hooks URI"),
                     ])),
+                    hook_manifest_errors: Vec::new(),
                 },
                 interface: Some(PluginManifestInterface {
                     display_name: Some("Demo Plugin".to_string()),

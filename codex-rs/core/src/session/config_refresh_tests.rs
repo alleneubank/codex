@@ -486,3 +486,130 @@ async fn critical_path_refresh_respects_managed_disable() {
             .enabled(Feature::CriticalPathTiming)
     );
 }
+
+#[tokio::test]
+async fn stale_plugin_rejects_replacement_with_dropped_invalid_manifest_hook_path()
+-> anyhow::Result<()> {
+    let codex_home = tempfile::tempdir()?;
+    let home = codex_home.path().to_path_buf();
+    let config_file = home.join(CONFIG_TOML_FILE);
+    let stop_log = home.join("stop.log");
+    let source = tempfile::tempdir()?;
+    let plugin_id = codex_plugin::PluginId::parse("sample@test")?;
+    let store = codex_core_plugins::store::PluginStore::new(home.clone());
+    let base_config =
+        "[features]\nplugins = true\nhooks = true\n[plugins.\"sample@test\"]\nenabled = true\n";
+    std::fs::write(&config_file, base_config)?;
+
+    let (session, turn, _rx) = make_session_and_context_with_auth_config_home_and_rx(
+        codex_login::CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        &home,
+        |_| {},
+    )
+    .await;
+
+    let approve_visible = |plugins_manager: Arc<codex_core_plugins::PluginsManager>| {
+        let home = home.clone();
+        let config_file = config_file.clone();
+        async move {
+            std::fs::write(&config_file, base_config)?;
+            let cfg = ConfigBuilder::default().codex_home(home).build().await?;
+            let outcome = plugins_manager
+                .plugins_for_config(&cfg.plugins_config_input())
+                .await;
+            let listed = codex_hooks::list_hooks(codex_hooks::HooksConfig {
+                feature_enabled: true,
+                plugin_hook_sources: outcome.effective_plugin_hook_sources(),
+                ..Default::default()
+            });
+            let mut body = String::from(base_config);
+            for hook in listed.hooks {
+                let (decl, content) = hook.current_hash.split_once('/').expect("plugin hash");
+                let escaped_key = serde_json::to_string(&hook.key)?;
+                body.push_str(&format!(
+                    "\n[hooks.state.{escaped_key}]\ntrusted_hash = \"{decl}\"\ntrusted_content_hash = \"{content}\"\n"
+                ));
+            }
+            std::fs::write(&config_file, body)?;
+            anyhow::Ok(())
+        }
+    };
+
+    // Install v1 with valid Stop + PreToolUse guard.
+    std::fs::create_dir_all(source.path().join(".codex-plugin"))?;
+    std::fs::create_dir_all(source.path().join("hooks"))?;
+    std::fs::write(
+        source.path().join(".codex-plugin/plugin.json"),
+        r#"{"name":"sample","version":"1.0.0","hooks":["./hooks/stop.json","./hooks/guard.json"]}"#,
+    )?;
+    std::fs::write(
+        source.path().join("hooks/stop.py"),
+        format!(
+            "from pathlib import Path\nwith Path(r\"{}\").open(\"a\", encoding=\"utf-8\") as f:\n    f.write(\"v1\\n\")\n",
+            stop_log.display()
+        ),
+    )?;
+    std::fs::write(
+        source.path().join("hooks/stop.json"),
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"python3 ${PLUGIN_ROOT}/hooks/stop.py"}]}]}}"#,
+    )?;
+    std::fs::write(
+        source.path().join("hooks/guard.json"),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"^Bash$","hooks":[{"type":"command","command":"true"}]}]}}"#,
+    )?;
+    store.install(
+        AbsolutePathBuf::try_from(source.path().to_path_buf())?,
+        plugin_id.clone(),
+    )?;
+    approve_visible(Arc::clone(&session.services.plugins_manager)).await?;
+    session.reload_user_config_layer().await;
+
+    // Upgrade to v2 where the second explicitly listed hook path lacks `./` prefix.
+    std::fs::write(
+        source.path().join(".codex-plugin/plugin.json"),
+        r#"{"name":"sample","version":"2.0.0","hooks":["./hooks/stop.json","hooks/guard.json"]}"#,
+    )?;
+    std::fs::write(
+        source.path().join("hooks/stop.py"),
+        format!(
+            "from pathlib import Path\nwith Path(r\"{}\").open(\"a\", encoding=\"utf-8\") as f:\n    f.write(\"v2\\n\")\n",
+            stop_log.display()
+        ),
+    )?;
+    store.install(
+        AbsolutePathBuf::try_from(source.path().to_path_buf())?,
+        plugin_id,
+    )?;
+    // Approve the visible subset (stop.json), mirroring what codex-hook-trust sees.
+    approve_visible(Arc::clone(&session.services.plugins_manager)).await?;
+
+    // Mid-turn dispatch must REJECT v2 (incomplete manifest hook list), report pinned v1 failure,
+    // and execute nothing from v2.
+    let hooks = session.hooks_for_dispatch().await;
+    let outcome = hooks
+        .run_stop(codex_hooks::StopRequest {
+            session_id: session.session_id().into(),
+            turn_id: turn.sub_id.clone(),
+            #[allow(deprecated)]
+            cwd: turn.cwd.clone(),
+            transcript_path: None,
+            model: "gpt-test".to_string(),
+            permission_mode: "default".to_string(),
+            request_metadata: None,
+            stop_hook_active: false,
+            last_assistant_message: Some("done".to_string()),
+            target: codex_hooks::StopHookTarget::Stop,
+        })
+        .await;
+    assert_eq!(
+        outcome.hook_events[0].run.status,
+        codex_protocol::protocol::HookRunStatus::Failed,
+        "incomplete manifest replacement must fail closed and keep pinned v1 failing"
+    );
+    assert!(
+        !stop_log.exists(),
+        "v2 Stop handler must not execute when manifest dropped an explicit hook path"
+    );
+    Ok(())
+}

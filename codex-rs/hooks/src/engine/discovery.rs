@@ -105,6 +105,8 @@ pub(crate) enum DiscoveryMode {
     Runtime,
     ManagedOnly,
     Listing,
+    /// Side-effect-free candidate verification for mid-turn stale-root re-resolution.
+    VerifyCandidate,
 }
 
 #[derive(Clone, Copy)]
@@ -266,6 +268,7 @@ pub(crate) fn discover_handlers_with_plugin_hook_states(
         &mut handlers,
         &mut hook_entries,
         &mut warnings,
+        &mut required_load_errors,
         &mut display_order,
         plugin_hook_sources,
         plugin_hook_states.unwrap_or(&hook_states),
@@ -278,6 +281,50 @@ pub(crate) fn discover_handlers_with_plugin_hook_states(
         warnings,
         required_load_errors,
         managed_layer_errors,
+    }
+}
+
+pub(crate) fn discover_plugin_hooks_verified(
+    config_layer_stack: Option<&ConfigLayerStack>,
+    plugin_hook_sources: Vec<PluginHookSource>,
+    bypass_hook_trust: bool,
+    plugin_hook_states: Option<&HashMap<String, HookStateToml>>,
+    mut display_order: i64,
+) -> DiscoveryResult {
+    let mut handlers = Vec::new();
+    let mut hook_entries = Vec::new();
+    let mut warnings = Vec::new();
+    let mut required_load_errors = Vec::new();
+    let hook_states = hook_states_from_stack(config_layer_stack);
+    let policy = HookDiscoveryPolicy {
+        config_layer_stack,
+        allow_managed_hooks_only: config_layer_stack.is_some_and(|config_layer_stack| {
+            config_layer_stack
+                .requirements()
+                .allow_managed_hooks_only
+                .as_ref()
+                .is_some_and(|requirement| requirement.value)
+        }),
+        bypass_hook_trust,
+        mode: DiscoveryMode::VerifyCandidate,
+        can_pin_legacy_plugin_approval: plugin_hook_states.is_none(),
+    };
+    append_plugin_hook_sources(
+        &mut handlers,
+        &mut hook_entries,
+        &mut warnings,
+        &mut required_load_errors,
+        &mut display_order,
+        plugin_hook_sources,
+        plugin_hook_states.unwrap_or(&hook_states),
+        policy,
+    );
+    DiscoveryResult {
+        handlers,
+        hook_entries,
+        warnings,
+        required_load_errors,
+        managed_layer_errors: Vec::new(),
     }
 }
 
@@ -321,10 +368,12 @@ fn append_managed_requirement_handlers(
     required_load_errors
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_plugin_hook_sources(
     handlers: &mut Vec<ConfiguredHandler>,
     hook_entries: &mut Vec<HookListEntry>,
     warnings: &mut Vec<String>,
+    required_load_errors: &mut Vec<String>,
     display_order: &mut i64,
     plugin_hook_sources: Vec<PluginHookSource>,
     hook_states: &HashMap<String, HookStateToml>,
@@ -333,7 +382,7 @@ fn append_plugin_hook_sources(
     if policy.allow_managed_hooks_only {
         return;
     }
-    // Listing inspects current contents; runtime discovery defers hashing until execution.
+    // Listing and candidate verification inspect current contents; runtime discovery defers hashing until execution.
     let mut content_hashes = HashMap::new();
     for source in plugin_hook_sources {
         let PluginHookSource {
@@ -345,7 +394,11 @@ fn append_plugin_hook_sources(
             hooks,
         } = source;
         let plugin_id = plugin_id.as_key();
-        let content_hash = (policy.mode == DiscoveryMode::Listing).then(|| {
+        let content_hash = matches!(
+            policy.mode,
+            DiscoveryMode::Listing | DiscoveryMode::VerifyCandidate
+        )
+        .then(|| {
             content_hashes
                 .entry(plugin_root.clone())
                 .or_insert_with(|| {
@@ -361,6 +414,11 @@ fn append_plugin_hook_sources(
         env.insert("PLUGIN_DATA".to_string(), plugin_data_root_value.clone());
         // For OOTB compat with existing plugins that use this env var.
         env.insert("CLAUDE_PLUGIN_DATA".to_string(), plugin_data_root_value);
+        let requirement = if policy.mode == DiscoveryMode::VerifyCandidate {
+            HookRequirement::Required(required_load_errors)
+        } else {
+            HookRequirement::Optional
+        };
         append_hook_events(
             handlers,
             hook_entries,
@@ -374,7 +432,7 @@ fn append_plugin_hook_sources(
                 ),
                 source: HookSource::Plugin,
                 is_managed: false,
-                requirement: HookRequirement::Optional,
+                requirement,
                 bypass_hook_trust: policy.bypass_hook_trust,
                 hook_states,
                 env,
@@ -686,10 +744,12 @@ fn append_hook_events(
             &mut source,
             event_name,
             groups,
+            policy.mode,
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_matcher_groups(
     handlers: &mut Vec<ConfiguredHandler>,
     hook_entries: &mut Vec<HookListEntry>,
@@ -698,6 +758,7 @@ fn append_matcher_groups(
     source: &mut HookHandlerSource<'_>,
     event_name: codex_protocol::protocol::HookEventName,
     groups: Vec<MatcherGroup>,
+    mode: DiscoveryMode,
 ) {
     for (group_index, group) in groups.into_iter().enumerate() {
         let matcher = matcher_pattern_for_event(event_name, group.matcher.as_deref());
@@ -950,7 +1011,7 @@ fn append_matcher_groups(
             let enabled = hook_enabled(source.is_managed, builtin, state);
             let trusted_hash = hook_trusted_hash(source.is_managed, state);
             let plugin_trust = if !builtin
-                && (!source.bypass_hook_trust || source.plugin_content_hash.is_some())
+                && (!source.bypass_hook_trust || mode == DiscoveryMode::Listing)
                 && let Some(root) = source.plugin_root
                 && let Some(plugin_id) = source.plugin_id.as_deref()
                 && let Some(trusted_hash) = trusted_hash
@@ -972,7 +1033,12 @@ fn append_matcher_groups(
             let trust_status = if let Some(content_hash) = plugin_content_hash
                 && let Some(trust) = plugin_trust.as_ref()
             {
-                match trust.matches_hash(content_hash) {
+                let matches = if mode == DiscoveryMode::VerifyCandidate {
+                    trust.matches_hash_read_only(content_hash)
+                } else {
+                    trust.matches_hash(content_hash)
+                };
+                match matches {
                     Ok(true) => HookTrustStatus::Trusted,
                     Ok(false) => HookTrustStatus::Modified,
                     Err(err) => {

@@ -1202,7 +1202,7 @@ pub(crate) fn load_plugin_hooks(
     manifest_format: PluginManifestFormat,
 ) -> (Vec<PluginHookSource>, Vec<String>) {
     let mut sources = Vec::new();
-    let mut warnings = Vec::new();
+    let mut warnings = manifest_paths.hook_manifest_errors.clone();
     match &manifest_paths.hooks {
         Some(PluginManifestHooks::Paths(paths)) => {
             for path in paths {

@@ -1223,6 +1223,7 @@ async fn handle_any_tool(
     }
     let tool = registered_tool.runtime.as_ref();
     let output = tool.handle(invocation.clone()).await?;
+    let _ = invocation.session.hooks_for_dispatch().await;
     let post_tool_use_payload =
         CoreToolRuntime::post_tool_use_payload(tool, &invocation, output.as_ref());
     let result = AnyToolResult {

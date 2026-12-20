@@ -74,8 +74,8 @@ use crate::event_mapping::is_contextual_user_message_content;
 use crate::event_mapping::user_input_parts;
 use crate::guardian::GuardianReviewContext;
 use crate::hook_environment_executor::attach_environment_hooks;
-use crate::hook_environment_executor::with_environment_hooks;
-use crate::hook_environment_executor::with_tool_environment_hooks;
+use crate::hook_environment_executor::with_environment_hooks_for_dispatch;
+use crate::hook_environment_executor::with_tool_environment_hooks_for_dispatch;
 use crate::session::InputOrigin;
 use crate::session::TurnInput;
 use crate::session::session::Session;
@@ -183,6 +183,7 @@ pub(crate) async fn begin_notification_lifecycle_with_context(
     // A question with no observers must close synchronously when its reply is dropped.
     if context
         .dispatch_hooks(sess)
+        .await
         .execution_mode_for_event(HookEventName::Notification)
         .is_none()
     {
@@ -232,9 +233,15 @@ pub(crate) struct NotificationHookContext {
 }
 
 impl NotificationHookContext {
-    fn dispatch_hooks(&self, sess: &Arc<Session>) -> Hooks {
+    async fn dispatch_hooks(&self, sess: &Arc<Session>) -> Hooks {
+        let hooks = sess
+            .resolve_hooks_for_snapshot(
+                Some(&self.hooks),
+                Some(&self.turn_context.disabled_plugin_ids),
+            )
+            .await;
         attach_environment_hooks(
-            &self.hooks,
+            &hooks,
             sess,
             &self.turn_context,
             &self.environments,
@@ -278,7 +285,7 @@ async fn run_notification_hook_with_context(
         permission_mode: context.permission_mode.clone(),
         notification_type,
     };
-    let hooks = context.dispatch_hooks(sess);
+    let hooks = context.dispatch_hooks(sess).await;
     emit_hook_started_events_for_turn_id(
         sess,
         &context.turn_id,
@@ -454,11 +461,12 @@ pub(crate) async fn run_pending_session_start_hooks(
             permission_mode: hook_permission_mode(turn_context.approval_policy()),
             target,
         };
-        let hooks = with_environment_hooks(
+        let hooks = with_environment_hooks_for_dispatch(
             sess,
             turn_context,
             &turn_context.initial_environments.refresh_readiness(),
-        );
+        )
+        .await;
         let preview_runs = hooks.preview_session_start(&request);
         if cancellation_token.is_cancelled()
             && preview_runs
@@ -509,13 +517,14 @@ pub(crate) async fn run_pre_tool_use_hooks(
     } = payload;
     let turn_context = &step_context.turn;
     let is_patch = tool_name == &HookToolName::apply_patch();
-    let hooks = with_tool_environment_hooks(
+    let hooks = with_tool_environment_hooks_for_dispatch(
         sess,
         turn_context,
         &step_context.environments,
         target_environments,
         tool_cwd.as_ref().filter(|_| is_patch),
-    );
+    )
+    .await;
     let tool_target_is_remote =
         tool_target_is_remote(&step_context.environments, target_environments, is_patch);
     let request = PreToolUseRequest {
@@ -634,13 +643,14 @@ pub(crate) async fn run_permission_request_policy_hooks(
 ) -> Option<PermissionRequestDecision> {
     let request =
         permission_request_hook_request(sess, review_context, run_id_suffix, payload).await;
-    let hooks = with_tool_environment_hooks(
+    let hooks = with_tool_environment_hooks_for_dispatch(
         sess,
         review_context.turn(),
         review_context.environments(),
         &[target_environment],
         /*tool_cwd*/ None,
-    );
+    )
+    .await;
     let PermissionRequestOutcome {
         hook_events,
         decision,
@@ -663,13 +673,14 @@ pub(crate) async fn run_permission_request_observer_hooks(
 ) {
     let request =
         permission_request_hook_request(sess, review_context, run_id_suffix, payload).await;
-    let hooks = with_tool_environment_hooks(
+    let hooks = with_tool_environment_hooks_for_dispatch(
         sess,
         review_context.turn(),
         review_context.environments(),
         &[target_environment],
         /*tool_cwd*/ None,
-    );
+    )
+    .await;
     let PermissionRequestOutcome {
         hook_events,
         decision,
@@ -693,13 +704,14 @@ pub(crate) async fn run_post_tool_use_hooks(
 ) -> PostToolUseOutcome {
     let turn_context = &step_context.turn;
     let is_patch = payload.tool_name == HookToolName::apply_patch();
-    let hooks = with_tool_environment_hooks(
+    let hooks = with_tool_environment_hooks_for_dispatch(
         sess,
         turn_context,
         &step_context.environments,
         target_environments,
         payload.tool_cwd.as_ref().filter(|_| is_patch),
-    );
+    )
+    .await;
     let tool_target_is_remote =
         tool_target_is_remote(&step_context.environments, target_environments, is_patch);
     let request = PostToolUseRequest {
@@ -820,7 +832,8 @@ pub(crate) async fn run_turn_stop_hooks(
         target,
     };
     let executor_hook_sources = step_context.executor_hook_sources.clone();
-    let hooks = with_environment_hooks(sess, turn_context, &step_context.environments)
+    let hooks = with_environment_hooks_for_dispatch(sess, turn_context, &step_context.environments)
+        .await
         .with_executor_hooks(executor_hook_sources);
     emit_hook_started_events(sess, turn_context, hooks.preview_stop(&request)).await;
 
@@ -846,12 +859,20 @@ pub(crate) async fn run_session_end_hooks(sess: &Arc<Session>) {
             .session_end
             .is_empty()
     });
-    if !has_environment_end_hooks && sess.hooks().preview_session_end().is_empty() {
+    let session_hooks = sess.hooks_for_dispatch().await;
+    if !has_environment_end_hooks && session_hooks.preview_session_end().is_empty() {
         return;
     }
 
     let turn_context = sess.new_default_turn().await;
-    let hooks = with_environment_hooks(sess, &turn_context, &environments);
+    let hooks = attach_environment_hooks(
+        &session_hooks,
+        sess,
+        &turn_context,
+        &environments,
+        &[],
+        /*tool_cwd*/ None,
+    );
     let preview_runs = hooks.preview_session_end();
     if preview_runs.is_empty() {
         return;
@@ -895,11 +916,21 @@ pub(crate) async fn run_turn_interrupt_hooks(
         .map(|step| step.executor_hook_sources.clone())
         .unwrap_or_default();
     let has_executor_hooks = !executor_hook_sources.is_empty();
+    let session_hooks = sess.hooks_for_dispatch().await;
     let hooks = last_known_step_context
         .as_deref()
         .map_or_else(
-            || (*sess.hooks()).clone(),
-            |step| with_environment_hooks(sess, &step.turn, &step.environments),
+            || (*session_hooks).clone(),
+            |step| {
+                attach_environment_hooks(
+                    &session_hooks,
+                    sess,
+                    &step.turn,
+                    &step.environments,
+                    &[],
+                    /*tool_cwd*/ None,
+                )
+            },
         )
         .with_executor_hooks(executor_hook_sources);
     let preview_runs = hooks.preview_interrupt();
@@ -942,11 +973,12 @@ pub(crate) async fn run_pre_compact_hooks(
         model: turn_context.model_info().slug.clone(),
         trigger: compaction_trigger_label(trigger).to_string(),
     };
-    let hooks = with_environment_hooks(
+    let hooks = with_environment_hooks_for_dispatch(
         sess,
         turn_context,
         &turn_context.initial_environments.refresh_readiness(),
-    );
+    )
+    .await;
     let preview_runs = hooks.preview_pre_compact(&request);
     emit_hook_started_events(sess, turn_context, preview_runs).await;
 
@@ -984,11 +1016,12 @@ pub(crate) async fn run_post_compact_hooks(
         model: turn_context.model_info().slug.clone(),
         trigger: compaction_trigger_label(trigger).to_string(),
     };
-    let hooks = with_environment_hooks(
+    let hooks = with_environment_hooks_for_dispatch(
         sess,
         turn_context,
         &turn_context.initial_environments.refresh_readiness(),
-    );
+    )
+    .await;
     let preview_runs = hooks.preview_post_compact(&request);
     emit_hook_started_events(sess, turn_context, preview_runs).await;
 
@@ -1108,11 +1141,12 @@ pub(crate) async fn inspect_pending_input(
                     .filter_map(ResolvedUserInput::as_text)
                     .collect(),
             };
-            let hooks = with_environment_hooks(
+            let hooks = with_environment_hooks_for_dispatch(
                 sess,
                 turn_context,
                 &turn_context.initial_environments.refresh_readiness(),
-            );
+            )
+            .await;
             let preview_runs = hooks.preview_user_prompt_submit(&request);
             run_context_injecting_hook(
                 sess,
@@ -1550,19 +1584,30 @@ fn compaction_trigger_label(value: CompactionTrigger) -> &'static str {
     }
 }
 
-fn hooks_for_model_request(session: &Arc<Session>, step: &StepContext) -> Arc<codex_hooks::Hooks> {
-    match step.turn.session_source {
+fn is_memory_consolidation_step(step: &StepContext) -> bool {
+    matches!(
+        step.turn.session_source,
         SessionSource::Internal(InternalSessionSource::MemoryConsolidation)
-        | SessionSource::SubAgent(SubAgentSource::MemoryConsolidation) => Arc::new(
-            session
-                .hooks()
-                .for_memory_consolidation(step.executor_hook_sources.clone()),
-        ),
-        _ => Arc::new(with_environment_hooks(
+            | SessionSource::SubAgent(SubAgentSource::MemoryConsolidation)
+    )
+}
+
+fn model_request_hooks_from_base(
+    base: &codex_hooks::Hooks,
+    session: &Arc<Session>,
+    step: &StepContext,
+) -> Arc<codex_hooks::Hooks> {
+    if is_memory_consolidation_step(step) {
+        Arc::new(base.for_memory_consolidation(step.executor_hook_sources.clone()))
+    } else {
+        Arc::new(attach_environment_hooks(
+            base,
             session,
             &step.turn,
             &step.environments,
-        )),
+            &[],
+            /*tool_cwd*/ None,
+        ))
     }
 }
 
@@ -1623,6 +1668,134 @@ mod tests {
         drop(turn_context);
         drop(session);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn notification_context_stale_plugin_x_preserves_plugin_y_eligibility()
+    -> anyhow::Result<()> {
+        let codex_home = tempfile::tempdir()?;
+        let home = codex_home.path().to_path_buf();
+        let config_file = home.join(codex_config::CONFIG_TOML_FILE);
+        let log_file = home.join("notification.log");
+        let source_x = tempfile::tempdir()?;
+        let source_y = tempfile::tempdir()?;
+        let id_x = codex_plugin::PluginId::parse("plugin-x@test")?;
+        let id_y = codex_plugin::PluginId::parse("plugin-y@test")?;
+        let base_config = "[features]\nplugins = true\nhooks = true\n[plugins.\"plugin-x@test\"]\nenabled = true\n[plugins.\"plugin-y@test\"]\nenabled = true\n";
+        std::fs::write(&config_file, base_config)?;
+
+        let (session, turn, _rx) =
+            crate::session::tests::make_session_and_context_with_auth_config_home_and_rx(
+                codex_login::CodexAuth::from_api_key("Test API Key"),
+                Vec::new(),
+                &home,
+                |_| {},
+            )
+            .await;
+
+        let install_plugin = |source: &std::path::Path,
+                              name: &str,
+                              id: &codex_plugin::PluginId,
+                              version: &str,
+                              tag: &str|
+         -> anyhow::Result<()> {
+            std::fs::create_dir_all(source.join(".codex-plugin"))?;
+            std::fs::create_dir_all(source.join("hooks"))?;
+            std::fs::write(
+                source.join(".codex-plugin/plugin.json"),
+                format!(r#"{{"name":"{name}","version":"{version}"}}"#),
+            )?;
+            std::fs::write(
+                source.join("hooks/notify.py"),
+                format!(
+                    "from pathlib import Path\nwith Path(r\"{}\").open(\"a\", encoding=\"utf-8\") as f:\n    f.write(\"{tag}\\n\")\n",
+                    log_file.display()
+                ),
+            )?;
+            std::fs::write(
+                source.join("hooks/hooks.json"),
+                r#"{
+  "hooks": {
+    "Notification": [{
+      "hooks": [{
+        "type": "command",
+        "command": "python3 ${PLUGIN_ROOT}/hooks/notify.py"
+      }]
+    }]
+  }
+}"#,
+            )?;
+            codex_core_plugins::store::PluginStore::new(home.clone()).install(
+                codex_utils_absolute_path::AbsolutePathBuf::try_from(source.to_path_buf())?,
+                id.clone(),
+            )?;
+            Ok(())
+        };
+
+        let approve_all = |plugins_manager: Arc<codex_core_plugins::PluginsManager>| {
+            let home = home.clone();
+            let config_file = config_file.clone();
+            async move {
+                std::fs::write(&config_file, base_config)?;
+                let cfg = crate::config::ConfigBuilder::default()
+                    .codex_home(home)
+                    .build()
+                    .await?;
+                let outcome = plugins_manager
+                    .plugins_for_config(&cfg.plugins_config_input())
+                    .await;
+                let listed = codex_hooks::list_hooks(codex_hooks::HooksConfig {
+                    feature_enabled: true,
+                    plugin_hook_sources: outcome.effective_plugin_hook_sources(),
+                    ..Default::default()
+                });
+                let mut body = String::from(base_config);
+                for hook in listed.hooks {
+                    let (decl, content) = hook.current_hash.split_once('/').expect("plugin hash");
+                    let escaped_key = serde_json::to_string(&hook.key)?;
+                    body.push_str(&format!(
+                        "\n[hooks.state.{escaped_key}]\ntrusted_hash = \"{decl}\"\ntrusted_content_hash = \"{content}\"\n"
+                    ));
+                }
+                std::fs::write(&config_file, body)?;
+                anyhow::Ok(())
+            }
+        };
+
+        // Turn 1: both X (1.0.0) and Y (1.0.0) are enabled and approved.
+        install_plugin(source_x.path(), "plugin-x", &id_x, "1.0.0", "x-v1")?;
+        install_plugin(source_y.path(), "plugin-y", &id_y, "1.0.0", "y-v1")?;
+        approve_all(Arc::clone(&session.services.plugins_manager)).await?;
+        session.reload_user_config_layer().await;
+
+        let turn1_ctx = super::NotificationHookContext::capture(&session, &turn).await;
+
+        // Later turn disables Y while X upgrades 1.0.0 -> 2.0.0 (approved).
+        let mut turn2 = Arc::try_unwrap(session.new_default_turn().await)
+            .unwrap_or_else(|_| panic!("expected unique turn2"));
+        turn2.disabled_plugin_ids = vec!["plugin-y@test".to_string()];
+        session.activate_plugin_selection(&turn2).await;
+        install_plugin(source_x.path(), "plugin-x", &id_x, "2.0.0", "x-v2")?;
+        approve_all(Arc::clone(&session.services.plugins_manager)).await?;
+
+        // Turn 1's notification lifecycle runs: X must refresh to v2, and Y must
+        // preserve its Turn 1 lifecycle eligibility (run y-v1, NOT be dropped by Turn 2).
+        super::run_notification_hook_with_context(
+            &session,
+            turn1_ctx,
+            codex_hooks::NotificationType::UserInputRequest,
+        )
+        .await;
+        let recorded = std::fs::read_to_string(&log_file)?;
+        assert!(
+            recorded.contains("x-v2\n"),
+            "X should refresh to v2: {recorded}"
+        );
+        assert!(
+            recorded.contains("y-v1\n"),
+            "Y must preserve its Turn 1 lifecycle eligibility across Turn 2 selection change: {recorded}"
+        );
+        Ok(())
     }
 
     #[test]

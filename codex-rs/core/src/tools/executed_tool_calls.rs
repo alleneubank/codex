@@ -840,12 +840,13 @@ impl ExecutedToolCalls {
                     if call.tool_name.name == "exec_command" {
                         names.push(shell.name());
                     }
-                    if with_environment_hooks(
-                        session,
-                        &step_context.turn,
-                        &step_context.environments,
-                    )
-                    .has_blocking_pre_tool_use(&names)
+                    if session.has_stale_plugin_hooks()
+                        || with_environment_hooks(
+                            session,
+                            &step_context.turn,
+                            &step_context.environments,
+                        )
+                        .has_blocking_pre_tool_use(&names)
                     {
                         recorded_call = ExecutedToolCall::truncated(
                             recorded_call.name,

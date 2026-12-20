@@ -193,6 +193,7 @@ pub(super) fn parse_agent_plugin_manifest_uri(
         )?;
         // A root manifest must opt in to hooks through its own OpenAI extension.
         resolved.paths.hooks = None;
+        resolved.paths.hook_manifest_errors.clear();
     }
     Ok(resolved)
 }
@@ -211,6 +212,7 @@ fn apply_codex_agent_plugin_extension(
     let extension = parse_legacy_plugin_manifest_uri(plugin_root, source_path, contents)?;
     resolved.paths.apps = extension.paths.apps;
     resolved.paths.hooks = extension.paths.hooks;
+    resolved.paths.hook_manifest_errors = extension.paths.hook_manifest_errors;
     resolved.paths.onboarding_skill = extension.paths.onboarding_skill;
     if extension.interface.is_some() {
         resolved.interface = extension.interface;

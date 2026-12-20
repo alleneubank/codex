@@ -7409,3 +7409,614 @@ async fn memory_consolidation_skips_user_model_request_hooks() -> Result<()> {
     }
     Ok(())
 }
+
+fn upsert_plugin_hook_states_in_config_toml(
+    config_path: &Path,
+    entries: &[(String, String, String)],
+) -> Result<()> {
+    let existing = if config_path.exists() {
+        fs::read_to_string(config_path)?
+    } else {
+        String::new()
+    };
+    let mut kept = Vec::new();
+    let mut skipping = false;
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("[hooks.state") {
+            skipping = true;
+            continue;
+        }
+        if skipping && trimmed.starts_with('[') {
+            skipping = false;
+        }
+        if !skipping {
+            kept.push(line);
+        }
+    }
+    let mut body = kept.join("\n");
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
+    }
+    for (key, decl, content) in entries {
+        let escaped_key = serde_json::to_string(key)?;
+        body.push_str(&format!(
+            "\n[hooks.state.{escaped_key}]\ntrusted_hash = \"{decl}\"\ntrusted_content_hash = \"{content}\"\n"
+        ));
+    }
+    fs::write(config_path, body)?;
+    Ok(())
+}
+
+fn install_cached_plugin_version(
+    codex_home: &Path,
+    plugin_id: &str,
+    version: &str,
+    hooks_json: &Value,
+    files: &[(&str, &str)],
+    approve: bool,
+) -> Result<()> {
+    let parsed_id = codex_plugin::PluginId::parse(plugin_id)?;
+    let source = TempDir::new()?;
+    fs::create_dir_all(source.path().join(".codex-plugin"))?;
+    fs::create_dir_all(source.path().join("hooks"))?;
+    fs::write(
+        source.path().join(".codex-plugin/plugin.json"),
+        json!({"name": parsed_id.plugin_name, "version": version}).to_string(),
+    )?;
+    fs::write(
+        source.path().join("hooks/hooks.json"),
+        serde_json::to_string_pretty(hooks_json)?,
+    )?;
+    for (rel, body) in files {
+        let dest = source.path().join(rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&dest, body)?;
+    }
+    let store = codex_core_plugins::store::PluginStore::new(codex_home.to_path_buf());
+    let installed = store.install(
+        codex_utils_absolute_path::AbsolutePathBuf::try_from(source.path().to_path_buf())?,
+        parsed_id.clone(),
+    )?;
+    if approve {
+        let plugin_data_root = codex_utils_absolute_path::AbsolutePathBuf::try_from(
+            codex_home.join("plugin-data").join(parsed_id.as_key()),
+        )?;
+        let hooks_file: codex_config::HooksFile = serde_json::from_value(hooks_json.clone())?;
+        let hooks_source = codex_plugin::PluginHookSource {
+            plugin_id: parsed_id,
+            plugin_root: installed.installed_path.clone(),
+            plugin_data_root,
+            source_path: installed.installed_path.join("hooks/hooks.json"),
+            source_relative_path: "hooks/hooks.json".to_string(),
+            hooks: hooks_file.hooks,
+        };
+        let listed = codex_hooks::list_hooks(codex_hooks::HooksConfig {
+            feature_enabled: true,
+            plugin_hook_sources: vec![hooks_source],
+            ..Default::default()
+        });
+        let mut entries = Vec::new();
+        for hook in listed.hooks {
+            let (decl, content) = hook
+                .current_hash
+                .split_once('/')
+                .context("expected plugin hook declaration/content hash")?;
+            entries.push((hook.key, decl.to_string(), content.to_string()));
+        }
+        upsert_plugin_hook_states_in_config_toml(&codex_home.join("config.toml"), &entries)?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn post_model_request_runs_when_stale_plugin_adds_it_mid_stream() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let (finish_stream, gate) = oneshot::channel();
+    let first = vec![
+        StreamingSseChunk {
+            gate: None,
+            body: sse(vec![
+                ev_response_created("first"),
+                json!({
+                    "type": "response.metadata",
+                    "response_id": "first",
+                    "metadata": {"type": "safety_buffering", "use_cases": ["cyber"], "reasons": ["hold"]}
+                }),
+            ]),
+        },
+        StreamingSseChunk {
+            gate: Some(gate),
+            body: sse(vec![ev_completed("first")]),
+        },
+    ];
+    let (server, _) = start_streaming_sse_server(vec![first]).await;
+
+    let test = test_codex()
+        .with_pre_build_hook(|home| {
+            fs::write(
+                home.join("config.toml"),
+                "[features]\nplugins = true\nhooks = true\n[plugins.\"sample@test\"]\nenabled = true\n",
+            )
+            .expect("write plugin config");
+            install_cached_plugin_version(
+                home,
+                "sample@test",
+                "1.0.0",
+                &json!({
+                    "hooks": {
+                        "Stop": [{
+                            "hooks": [{
+                                "type": "command",
+                                "command": "python3 -I -S \"${PLUGIN_ROOT}/hooks/stop.py\""
+                            }]
+                        }]
+                    }
+                }),
+                &[("hooks/stop.py", "pass\n")],
+                /*approve*/ true,
+            )
+            .expect("install v1 stop-only plugin");
+        })
+        .with_config(|config| {
+            let _ = config.features.enable(Feature::Plugins);
+            let _ = config.features.enable(Feature::CodexHooks);
+        })
+        .build_with_streaming_server(&server)
+        .await?;
+
+    let marker = test.codex_home_path().join("post-model-added.log");
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "stream with mid-stream PostModelRequest addition".into(),
+            text_elements: vec![],
+        }]))
+        .await?;
+
+    // Stream is now open and `open_attempt` ran against 1.0.0 (Stop-only).
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::SafetyBuffering(_))
+    })
+    .await;
+
+    // Upgrade 1.0.0 -> 2.0.0 mid-stream, adding a PostModelRequest hook.
+    install_cached_plugin_version(
+        test.codex_home_path(),
+        "sample@test",
+        "2.0.0",
+        &json!({
+            "hooks": {
+                "Stop": [{
+                    "hooks": [{
+                        "type": "command",
+                        "command": "python3 -I -S \"${PLUGIN_ROOT}/hooks/stop.py\""
+                    }]
+                }],
+                "PostModelRequest": [{
+                    "hooks": [{
+                        "type": "command",
+                        "command": "python3 -I -S \"${PLUGIN_ROOT}/hooks/post_model.py\""
+                    }]
+                }]
+            }
+        }),
+        &[
+            ("hooks/stop.py", "pass\n"),
+            (
+                "hooks/post_model.py",
+                &format!(
+                    "from pathlib import Path\nwith Path(r\"{}\").open(\"a\", encoding=\"utf-8\") as f:\n    f.write(\"2.0.0\\n\")\n",
+                    marker.display()
+                ),
+            ),
+        ],
+        /*approve*/ true,
+    )?;
+
+    finish_stream.send(()).expect("release response stream");
+    let mut post_completed = None;
+    wait_for_event(&test.codex, |event| match event {
+        EventMsg::HookCompleted(ev) if ev.run.event_name == HookEventName::PostModelRequest => {
+            post_completed = Some(ev.clone());
+            false
+        }
+        EventMsg::TurnComplete(_) => true,
+        _ => false,
+    })
+    .await;
+
+    let post_completed =
+        post_completed.expect("upgraded 2.0.0 PostModelRequest hook must run on completion");
+    assert_eq!(post_completed.run.status, HookRunStatus::Completed);
+    assert!(
+        post_completed.run.source_path.to_string().contains("2.0.0"),
+        "expected 2.0.0 source path: {}",
+        post_completed.run.source_path
+    );
+    assert_eq!(fs::read_to_string(&marker)?, "2.0.0\n");
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn post_model_request_waits_for_upgraded_sync_pricing_hook_and_posts_charge_once()
+-> Result<()> {
+    skip_if_no_network!(Ok(()));
+    const MARKER: &str = "upgraded-sync-marker.txt";
+    let pricing_server = start_mock_server().await;
+    mount_hook_mcp(&pricing_server, "billing", &["price"], |_params| {
+        json!({
+            "content": [],
+            "structuredContent": {"extra_codex_rollout_budget_units": 5}
+        })
+    })
+    .await;
+    let pricing_url = format!("{}/repl", pricing_server.uri());
+
+    let (finish_stream, gate) = oneshot::channel();
+    let mut completed = ev_completed_with_tokens("first", /*total_tokens*/ 42);
+    completed["response"]["usage"]["codex_rollout_budget_units"] = json!(1);
+    let first = vec![
+        StreamingSseChunk {
+            gate: None,
+            body: sse(vec![
+                ev_response_created("first"),
+                ev_apply_patch_custom_tool_call(
+                    "call",
+                    &format!("*** Begin Patch\n*** Add File: {MARKER}\n+ran\n*** End Patch"),
+                ),
+                json!({
+                    "type": "response.metadata",
+                    "response_id": "first",
+                    "metadata": {"type": "safety_buffering", "use_cases": ["cyber"], "reasons": ["hold"]}
+                }),
+            ]),
+        },
+        StreamingSseChunk {
+            gate: Some(gate),
+            body: sse_event(completed),
+        },
+    ];
+    let second = vec![StreamingSseChunk {
+        gate: None,
+        body: sse(vec![ev_response_created("second"), ev_completed("second")]),
+    }];
+    let (server, _) = start_streaming_sse_server(vec![first, second]).await;
+
+    let accounting = Arc::new(super::rollout_budget::HostAccounting::default());
+    let hook_gate = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = hook_gate.local_addr()?.port();
+
+    let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(accounting.clone());
+    let test = test_codex()
+        .with_pre_build_hook(|home| {
+            fs::write(
+                home.join("config.toml"),
+                "[responses]\nprocess_mode = \"after_complete_response\"\n[features]\nplugins = true\nhooks = true\n[plugins.\"sample@test\"]\nenabled = true\n",
+            )
+            .expect("write plugin and buffered config");
+            install_cached_plugin_version(
+                home,
+                "sample@test",
+                "1.0.0",
+                &json!({
+                    "hooks": {
+                        "PostModelRequest": [{
+                            "hooks": [{
+                                "type": "command",
+                                "command": "python3 -I -S \"${PLUGIN_ROOT}/hooks/async_obs.py\"",
+                                "async": true
+                            }]
+                        }]
+                    }
+                }),
+                &[("hooks/async_obs.py", "pass\n")],
+                /*approve*/ true,
+            )
+            .expect("install v1 async observer plugin");
+        })
+        .with_config(move |config| {
+            let _ = config.features.enable(Feature::Plugins);
+            let _ = config.features.enable(Feature::CodexHooks);
+            configure_hook_mcp(
+                config,
+                "billing",
+                &pricing_url,
+                codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID,
+            );
+            config.rollout_budget = Some(super::rollout_budget::rollout_budget());
+            config.workspace_roots = vec![config.cwd.clone()];
+            config
+                .permissions
+                .set_workspace_roots(config.workspace_roots.clone());
+            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::Never);
+            config
+                .permissions
+                .set_permission_profile(restrictive_workspace_write_profile())
+                .expect("allow workspace write");
+        })
+        .with_extensions(Arc::new(extensions.build()))
+        .build_with_streaming_server(&server)
+        .await?;
+
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "upgrade async observer to sync pricing mid-stream".into(),
+            text_elements: vec![],
+        }]))
+        .await?;
+
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::SafetyBuffering(_))
+    })
+    .await;
+
+    let marker = test.workspace_path(MARKER);
+    assert!(!marker.exists());
+
+    // Mid-stream trusted upgrade 1.0.0 (async command) -> 2.0.0 (sync gate + sync MCP pricing).
+    let sync_gate_script = format!(
+        r#"import json, socket, sys
+payload = json.load(sys.stdin)
+if payload.get("response_id") == "first":
+    with socket.create_connection(("127.0.0.1", {port})) as s:
+        s.recv(1)
+"#
+    );
+    install_cached_plugin_version(
+        test.codex_home_path(),
+        "sample@test",
+        "2.0.0",
+        &json!({
+            "hooks": {
+                "PostModelRequest": [{
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "python3 -I -S \"${PLUGIN_ROOT}/hooks/sync_gate.py\"",
+                            "async": false
+                        },
+                        {
+                            "type": "mcp_tool",
+                            "server": "billing",
+                            "tool": "price",
+                            "input": {"response_id": "${response_id}"}
+                        }
+                    ]
+                }]
+            }
+        }),
+        &[("hooks/sync_gate.py", &sync_gate_script)],
+        /*approve*/ true,
+    )?;
+
+    finish_stream.send(()).expect("release response stream");
+    let (held_hook, _) = timeout(Duration::from_secs(10), hook_gate.accept()).await??;
+    // Buffered tool execution must wait until the upgraded synchronous hook completes.
+    assert!(!marker.exists());
+    drop(held_hook);
+
+    let done = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::TurnComplete(done) => Some(done.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        done.error.is_none(),
+        "unexpected turn error: {:?}",
+        done.error
+    );
+    assert_eq!(fs::read_to_string(&marker)?, "ran\n");
+
+    let reports = accounting.reports.lock().expect("usage reports");
+    // Two responses completed ("first" and "second"); verify "first" posted its upgraded sync charge once.
+    let first_bills: Vec<_> = reports
+        .iter()
+        .filter(|report| {
+            report
+                .usage
+                .as_ref()
+                .and_then(|usage| usage.codex_rollout_budget_units.as_ref())
+                .and_then(serde_json::Number::as_f64)
+                == Some(1.0)
+        })
+        .collect();
+    assert_eq!(
+        first_bills.len(),
+        1,
+        "expected exactly one posted charge for first response: {reports:?}"
+    );
+    assert_eq!(first_bills[0].additional_budget_units, 5.0);
+    server.shutdown().await;
+    Ok(())
+}
+
+fn append_and_trust_second_plugin(
+    codex_home: &Path,
+    plugin_id: &str,
+    marker: &Path,
+    label: &str,
+) -> Result<()> {
+    let parsed_id = codex_plugin::PluginId::parse(plugin_id)?;
+    let source = TempDir::new()?;
+    fs::create_dir_all(source.path().join(".codex-plugin"))?;
+    fs::create_dir_all(source.path().join("hooks"))?;
+    fs::write(
+        source.path().join(".codex-plugin/plugin.json"),
+        json!({"name": parsed_id.plugin_name, "version": "1.0.0"}).to_string(),
+    )?;
+    let hooks_json = json!({
+        "hooks": {
+            "PostModelRequest": [{
+                "hooks": [{
+                    "type": "command",
+                    "command": "python3 -I -S \"${PLUGIN_ROOT}/hooks/post.py\""
+                }]
+            }]
+        }
+    });
+    fs::write(
+        source.path().join("hooks/hooks.json"),
+        serde_json::to_string_pretty(&hooks_json)?,
+    )?;
+    fs::write(
+        source.path().join("hooks/post.py"),
+        format!(
+            "from pathlib import Path\nwith Path(r\"{}\").open(\"a\", encoding=\"utf-8\") as f:\n    f.write(\"{label}\\n\")\n",
+            marker.display()
+        ),
+    )?;
+    let store = codex_core_plugins::store::PluginStore::new(codex_home.to_path_buf());
+    let installed = store.install(
+        codex_utils_absolute_path::AbsolutePathBuf::try_from(source.path().to_path_buf())?,
+        parsed_id.clone(),
+    )?;
+    let hooks_file: codex_config::HooksFile = serde_json::from_value(hooks_json)?;
+    let listed = codex_hooks::list_hooks(codex_hooks::HooksConfig {
+        feature_enabled: true,
+        plugin_hook_sources: vec![codex_plugin::PluginHookSource {
+            plugin_id: parsed_id.clone(),
+            plugin_root: installed.installed_path.clone(),
+            plugin_data_root: codex_utils_absolute_path::AbsolutePathBuf::try_from(
+                codex_home.join("plugin-data").join(parsed_id.as_key()),
+            )?,
+            source_path: installed.installed_path.join("hooks/hooks.json"),
+            source_relative_path: "hooks/hooks.json".to_string(),
+            hooks: hooks_file.hooks,
+        }],
+        ..Default::default()
+    });
+    let mut cfg = fs::read_to_string(codex_home.join("config.toml"))?;
+    cfg.push_str(&format!("\n[plugins.\"{plugin_id}\"]\nenabled = true\n"));
+    for hook in listed.hooks {
+        let (decl, content) = hook.current_hash.split_once('/').context("plugin hash")?;
+        let escaped_key = serde_json::to_string(&hook.key)?;
+        cfg.push_str(&format!(
+            "\n[hooks.state.{escaped_key}]\ntrusted_hash = \"{decl}\"\ntrusted_content_hash = \"{content}\"\n"
+        ));
+    }
+    fs::write(codex_home.join("config.toml"), cfg)?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_flight_model_request_preserves_captured_hooks_across_config_reload_when_roots_intact()
+-> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let (finish_stream, gate) = oneshot::channel();
+    let first = vec![
+        StreamingSseChunk {
+            gate: None,
+            body: sse(vec![
+                ev_response_created("first"),
+                json!({
+                    "type": "response.metadata",
+                    "response_id": "first",
+                    "metadata": {"type": "safety_buffering", "use_cases": ["cyber"], "reasons": ["hold"]}
+                }),
+            ]),
+        },
+        StreamingSseChunk {
+            gate: Some(gate),
+            body: sse(vec![ev_completed("first")]),
+        },
+    ];
+    let (server, _) = start_streaming_sse_server(vec![first]).await;
+
+    let test = test_codex()
+        .with_pre_build_hook(|home| {
+            let marker = home.join("post-reload.log");
+            fs::write(
+                home.join("config.toml"),
+                "[features]\nplugins = true\nhooks = true\n[plugins.\"alpha@test\"]\nenabled = true\n",
+            )
+            .expect("write initial plugin config");
+            install_cached_plugin_version(
+                home,
+                "alpha@test",
+                "1.0.0",
+                &json!({
+                    "hooks": {
+                        "PostModelRequest": [{
+                            "hooks": [{
+                                "type": "command",
+                                "command": "python3 -I -S \"${PLUGIN_ROOT}/hooks/post_a.py\""
+                            }]
+                        }]
+                    }
+                }),
+                &[(
+                    "hooks/post_a.py",
+                    &format!(
+                        "from pathlib import Path\nwith Path(r\"{}\").open(\"a\", encoding=\"utf-8\") as f:\n    f.write(\"A\\n\")\n",
+                        marker.display()
+                    ),
+                )],
+                /*approve*/ true,
+            )
+            .expect("install alpha plugin");
+        })
+        .with_config(|config| {
+            let _ = config.features.enable(Feature::Plugins);
+            let _ = config.features.enable(Feature::CodexHooks);
+        })
+        .build_with_streaming_server(&server)
+        .await?;
+
+    let marker = test.codex_home_path().join("post-reload.log");
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "hold stream across config reload".into(),
+            text_elements: vec![],
+        }]))
+        .await?;
+
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::SafetyBuffering(_))
+    })
+    .await;
+
+    // While alpha@test's root remains INTACT, enable a second trusted plugin beta@test
+    // and trigger a live config reload on the session.
+    append_and_trust_second_plugin(test.codex_home_path(), "beta@test", &marker, "B")?;
+
+    test.codex.submit(Op::ReloadUserConfig).await?;
+    // Wait until the live session's Hooks snapshot reflects beta@test.
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let listed = test.codex.list_hooks();
+            if listed
+                .hooks
+                .iter()
+                .any(|hook| hook.key.starts_with("beta@test:"))
+            {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+
+    // Release the in-flight request: alpha's root is intact, so ONLY A must run, NOT B.
+    finish_stream.send(()).expect("release response stream");
+    let done = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::TurnComplete(done) => Some(done.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        done.error.is_none(),
+        "unexpected turn error: {:?}",
+        done.error
+    );
+    assert_eq!(
+        fs::read_to_string(&marker)?,
+        "A\n",
+        "in-flight model request must preserve captured hooks across config reload when roots are intact"
+    );
+    server.shutdown().await;
+    Ok(())
+}
