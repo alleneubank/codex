@@ -80,7 +80,7 @@ impl SamplingRequest {
             SamplingKind::ForegroundCompaction | SamplingKind::BackgroundCompaction => None,
         };
         let settlement = Some((Arc::clone(session), Arc::clone(&step.turn)));
-        let hooks = hooks_for_model_request(session, step);
+        let hooks = hooks_for_model_request(session, step).await;
         let pre_mode = hooks.execution_mode_for_event(HookEventName::PreModelRequest);
         let post_mode = hooks.execution_mode_for_event(HookEventName::PostModelRequest);
         if pre_mode.is_none() && post_mode.is_none() {
@@ -147,7 +147,8 @@ impl PostHooks {
         event: ModelRequestHookEvent,
     ) -> ModelRequestHookOutcome {
         self.input.event = event;
-        run_model_request_hooks(session, &self.step, &self.hooks, self.input).await
+        let hooks = hooks_for_model_request(session, &self.step).await;
+        run_model_request_hooks(session, &self.step, &hooks, self.input).await
     }
 
     async fn run_sync(
@@ -163,8 +164,9 @@ impl PostHooks {
             if done.is_closed() {
                 return;
             }
+            let hooks = hooks_for_model_request(&session, &self.step).await;
             let turn = &self.step.turn;
-            let runs = self.hooks.preview_model_request(&self.input);
+            let runs = hooks.preview_model_request(&self.input);
             let started = Instant::now();
             emit_hook_started_events(&session, turn, runs.clone()).await;
             let mut finished: Vec<HookCompletedEvent> = Vec::new();
@@ -190,7 +192,7 @@ impl PostHooks {
                     }
                     (finished, ModelRequestHookOutcome::default())
                 }
-                events = self.hooks.run_model_request(self.input, |event| finished.push(event.clone())) => events,
+                events = hooks.run_model_request(self.input, |event| finished.push(event.clone())) => events,
             };
             emit_hook_completed_events(&session, turn, events).await;
             let _ = done.send(outcome);
@@ -241,5 +243,198 @@ impl SamplingAttempt {
             post.schedule(session, event);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codex_protocol::protocol::EventMsg;
+
+    #[tokio::test]
+    async fn sync_post_model_request_refreshes_stale_plugin_root_and_shares_snapshot()
+    -> anyhow::Result<()> {
+        let codex_home = tempfile::tempdir()?;
+        let home = codex_home.path().to_path_buf();
+        let config_file = home.join(codex_config::CONFIG_TOML_FILE);
+        let marker = home.join("post-model-request.log");
+        let source = tempfile::tempdir()?;
+        let plugin_id = codex_plugin::PluginId::parse("sample@test")?;
+        let base_config =
+            "[features]\nplugins = true\nhooks = true\n[plugins.\"sample@test\"]\nenabled = true\n";
+        std::fs::write(&config_file, base_config)?;
+
+        let (session, turn, rx_event) =
+            crate::session::tests::make_session_and_context_with_auth_config_home_and_rx(
+                codex_login::CodexAuth::from_api_key("Test API Key"),
+                Vec::new(),
+                &home,
+                |_| {},
+            )
+            .await;
+        let step = StepContext::for_test(Arc::clone(&turn));
+
+        let install_and_approve = |version: &str, approve: bool| {
+            let source_path = source.path().to_path_buf();
+            let marker = marker.clone();
+            let home = home.clone();
+            let config_file = config_file.clone();
+            let plugin_id = plugin_id.clone();
+            let plugins_manager = Arc::clone(&session.services.plugins_manager);
+            let version = version.to_string();
+            async move {
+                let store = codex_core_plugins::store::PluginStore::new(home.clone());
+                std::fs::create_dir_all(source_path.join(".codex-plugin"))?;
+                std::fs::create_dir_all(source_path.join("hooks"))?;
+                std::fs::write(
+                    source_path.join(".codex-plugin/plugin.json"),
+                    format!(r#"{{"name":"sample","version":"{version}"}}"#),
+                )?;
+                std::fs::write(
+                    source_path.join("hooks/post_model.py"),
+                    format!(
+                        "from pathlib import Path\nwith Path(r\"{}\").open(\"a\", encoding=\"utf-8\") as f:\n    f.write(\"{version}\\n\")\n",
+                        marker.display()
+                    ),
+                )?;
+                std::fs::write(
+                    source_path.join("hooks/hooks.json"),
+                    r#"{
+  "hooks": {
+    "PostModelRequest": [{
+      "hooks": [{
+        "type": "command",
+        "command": "python3 ${PLUGIN_ROOT}/hooks/post_model.py"
+      }]
+    }]
+  }
+}"#,
+                )?;
+                store.install(
+                    codex_utils_absolute_path::AbsolutePathBuf::try_from(source_path)?,
+                    plugin_id,
+                )?;
+                if approve {
+                    std::fs::write(&config_file, base_config)?;
+                    let cfg = crate::config::ConfigBuilder::default()
+                        .codex_home(home)
+                        .build()
+                        .await?;
+                    let outcome = plugins_manager
+                        .plugins_for_config(&cfg.plugins_config_input())
+                        .await;
+                    let listed = codex_hooks::list_hooks(codex_hooks::HooksConfig {
+                        feature_enabled: true,
+                        plugin_hook_sources: outcome.effective_plugin_hook_sources(),
+                        ..Default::default()
+                    });
+                    let mut body = String::from(base_config);
+                    for hook in listed.hooks {
+                        let (decl, content) =
+                            hook.current_hash.split_once('/').expect("plugin hash");
+                        let escaped_key = serde_json::to_string(&hook.key)?;
+                        body.push_str(&format!(
+                            "\n[hooks.state.{escaped_key}]\ntrusted_hash = \"{decl}\"\ntrusted_content_hash = \"{content}\"\n"
+                        ));
+                    }
+                    std::fs::write(&config_file, body)?;
+                }
+                anyhow::Ok(())
+            }
+        };
+
+        // Install and approve 1.0.0 with synchronous PostModelRequest hook.
+        install_and_approve("1.0.0", /*approve*/ true).await?;
+        session.reload_user_config_layer().await;
+
+        let captured_hooks = hooks_for_model_request(&session, &step).await;
+        assert_eq!(
+            captured_hooks.execution_mode_for_event(HookEventName::PostModelRequest),
+            Some(HookExecutionMode::Sync)
+        );
+        let input = ModelRequestHookInput {
+            lifecycle_id: Uuid::new_v4(),
+            kind: SamplingKind::Sampling,
+            request_id: "req-1".to_string(),
+            attempt_number: 1,
+            session_id: session.session_id().to_string(),
+            thread_id: session.thread_id().to_string(),
+            turn_id: turn.sub_id.clone(),
+            cwd: tool_hook_cwd(&step.environments, &turn),
+            transcript_path: None,
+            model: "gpt-test".to_string(),
+            event: ModelRequestHookEvent::PreModelRequest,
+            agent_id: None,
+            agent_type: None,
+        };
+        let mut attempt = SamplingAttempt {
+            owner_cancellation: CancellationToken::new(),
+            session: Arc::clone(&session),
+            post: Some(PostHooks {
+                hooks: captured_hooks,
+                step: Arc::clone(&step),
+                input: input.clone(),
+                mode: HookExecutionMode::Sync,
+            }),
+        };
+
+        // Mid-stream trusted upgrade 1.0.0 -> 2.0.0 before PostHooks::run_sync runs.
+        install_and_approve("2.0.0", /*approve*/ true).await?;
+        let _outcome = attempt
+            .start_post_hooks(ModelRequestHookEvent::completed(
+                "resp-1", /*token_usage*/ None,
+            ))
+            .expect("sync post hooks future")
+            .await;
+
+        let mut started_event = None;
+        let mut completed_event = None;
+        while let Ok(event) = rx_event.try_recv() {
+            match event.msg {
+                EventMsg::HookStarted(ev) => started_event = Some(ev),
+                EventMsg::HookCompleted(ev) => completed_event = Some(ev),
+                _ => {}
+            }
+        }
+        let started = started_event.expect("HookStarted emitted");
+        let completed = completed_event.expect("HookCompleted emitted");
+        assert_eq!(started.run.id, completed.run.id);
+        assert!(
+            started.run.source_path.to_string().contains("2.0.0"),
+            "preview must use refreshed 2.0.0 snapshot: {}",
+            started.run.source_path
+        );
+        assert_eq!(completed.run.status, HookRunStatus::Completed);
+        assert_eq!(std::fs::read_to_string(&marker)?, "2.0.0\n");
+
+        // Mid-stream untrusted upgrade 2.0.0 -> 3.0.0: fails closed, 3.0.0 does not run.
+        let captured_v2 = hooks_for_model_request(&session, &step).await;
+        let mut attempt2 = SamplingAttempt {
+            owner_cancellation: CancellationToken::new(),
+            session: Arc::clone(&session),
+            post: Some(PostHooks {
+                hooks: captured_v2,
+                step: Arc::clone(&step),
+                input,
+                mode: HookExecutionMode::Sync,
+            }),
+        };
+        install_and_approve("3.0.0", /*approve*/ false).await?;
+        let _outcome2 = attempt2
+            .start_post_hooks(ModelRequestHookEvent::completed(
+                "resp-2", /*token_usage*/ None,
+            ))
+            .expect("sync post hooks future")
+            .await;
+        let mut completed2 = None;
+        while let Ok(event) = rx_event.try_recv() {
+            if let EventMsg::HookCompleted(ev) = event.msg {
+                completed2 = Some(ev);
+            }
+        }
+        let completed2 = completed2.expect("HookCompleted emitted for untrusted failure");
+        assert_eq!(completed2.run.status, HookRunStatus::Failed);
+        assert_eq!(std::fs::read_to_string(&marker)?, "2.0.0\n");
+        Ok(())
     }
 }

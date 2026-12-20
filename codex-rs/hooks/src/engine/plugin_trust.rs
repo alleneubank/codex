@@ -50,6 +50,18 @@ impl PluginHookTrust {
     }
 
     pub(super) fn matches_hash(&self, content_hash: &str) -> io::Result<bool> {
+        self.matches_hash_with_migration(content_hash, /*persist_legacy_baseline*/ true)
+    }
+
+    pub(super) fn matches_hash_read_only(&self, content_hash: &str) -> io::Result<bool> {
+        self.matches_hash_with_migration(content_hash, /*persist_legacy_baseline*/ false)
+    }
+
+    fn matches_hash_with_migration(
+        &self,
+        content_hash: &str,
+        persist_legacy_baseline: bool,
+    ) -> io::Result<bool> {
         if self.trusted_hash != self.declaration_hash {
             return Ok(false);
         }
@@ -57,7 +69,7 @@ impl PluginHookTrust {
             if expected != content_hash {
                 return Ok(false);
             }
-            if let Some(path) = &self.legacy_path {
+            if persist_legacy_baseline && let Some(path) = &self.legacy_path {
                 // A modern approval also pins the baseline for legacy siblings.
                 migrate_legacy_trust(path, content_hash)?;
             }
@@ -66,7 +78,7 @@ impl PluginHookTrust {
         let Some(path) = &self.legacy_path else {
             return Ok(false);
         };
-        if self.can_pin_legacy_approval {
+        if persist_legacy_baseline && self.can_pin_legacy_approval {
             return Ok(migrate_legacy_trust(path, content_hash)? == content_hash);
         }
         // A live rebuild can reuse a legacy fingerprint already pinned by an earlier approval.

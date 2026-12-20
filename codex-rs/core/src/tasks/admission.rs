@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::host::AgentTurnAdmission;
 use crate::agent::host::AgentTurnAdmissionRequest;
-use crate::hook_environment_executor::with_environment_hooks;
+use crate::hook_environment_executor::with_environment_hooks_for_dispatch;
 use crate::hook_runtime::record_pending_input;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
@@ -137,11 +137,12 @@ impl Session {
             let (item, additional_context) = item?;
             // The user must resubmit a prompt that still needs a submit hook.
             if matches!(item.as_ref(), TurnInput::UserInput { .. })
-                && with_environment_hooks(
+                && with_environment_hooks_for_dispatch(
                     self,
                     context,
                     &context.initial_environments.refresh_readiness(),
                 )
+                .await
                 .execution_mode_for_event(HookEventName::UserPromptSubmit)
                 .is_some()
             {

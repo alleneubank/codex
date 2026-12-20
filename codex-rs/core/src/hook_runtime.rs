@@ -74,8 +74,8 @@ use crate::event_mapping::is_contextual_user_message_content;
 use crate::event_mapping::user_input_parts;
 use crate::guardian::GuardianReviewContext;
 use crate::hook_environment_executor::attach_environment_hooks;
-use crate::hook_environment_executor::with_environment_hooks;
-use crate::hook_environment_executor::with_tool_environment_hooks;
+use crate::hook_environment_executor::with_environment_hooks_for_dispatch;
+use crate::hook_environment_executor::with_tool_environment_hooks_for_dispatch;
 use crate::session::InputOrigin;
 use crate::session::TurnInput;
 use crate::session::session::Session;
@@ -183,6 +183,7 @@ pub(crate) async fn begin_notification_lifecycle_with_context(
     // A question with no observers must close synchronously when its reply is dropped.
     if context
         .dispatch_hooks(sess)
+        .await
         .execution_mode_for_event(HookEventName::Notification)
         .is_none()
     {
@@ -232,9 +233,14 @@ pub(crate) struct NotificationHookContext {
 }
 
 impl NotificationHookContext {
-    fn dispatch_hooks(&self, sess: &Arc<Session>) -> Hooks {
+    async fn dispatch_hooks(&self, sess: &Arc<Session>) -> Hooks {
+        let hooks = if self.hooks.stale_plugin_ids().is_empty() {
+            Arc::clone(&self.hooks)
+        } else {
+            sess.hooks_for_dispatch().await
+        };
         attach_environment_hooks(
-            &self.hooks,
+            &hooks,
             sess,
             &self.turn_context,
             &self.environments,
@@ -278,7 +284,7 @@ async fn run_notification_hook_with_context(
         permission_mode: context.permission_mode.clone(),
         notification_type,
     };
-    let hooks = context.dispatch_hooks(sess);
+    let hooks = context.dispatch_hooks(sess).await;
     emit_hook_started_events_for_turn_id(
         sess,
         &context.turn_id,
@@ -454,11 +460,12 @@ pub(crate) async fn run_pending_session_start_hooks(
             permission_mode: hook_permission_mode(turn_context.approval_policy()),
             target,
         };
-        let hooks = with_environment_hooks(
+        let hooks = with_environment_hooks_for_dispatch(
             sess,
             turn_context,
             &turn_context.initial_environments.refresh_readiness(),
-        );
+        )
+        .await;
         let preview_runs = hooks.preview_session_start(&request);
         if cancellation_token.is_cancelled()
             && preview_runs
@@ -509,13 +516,14 @@ pub(crate) async fn run_pre_tool_use_hooks(
     } = payload;
     let turn_context = &step_context.turn;
     let is_patch = tool_name == &HookToolName::apply_patch();
-    let hooks = with_tool_environment_hooks(
+    let hooks = with_tool_environment_hooks_for_dispatch(
         sess,
         turn_context,
         &step_context.environments,
         target_environments,
         tool_cwd.as_ref().filter(|_| is_patch),
-    );
+    )
+    .await;
     let tool_target_is_remote =
         tool_target_is_remote(&step_context.environments, target_environments, is_patch);
     let request = PreToolUseRequest {
@@ -634,13 +642,14 @@ pub(crate) async fn run_permission_request_policy_hooks(
 ) -> Option<PermissionRequestDecision> {
     let request =
         permission_request_hook_request(sess, review_context, run_id_suffix, payload).await;
-    let hooks = with_tool_environment_hooks(
+    let hooks = with_tool_environment_hooks_for_dispatch(
         sess,
         review_context.turn(),
         review_context.environments(),
         &[target_environment],
         /*tool_cwd*/ None,
-    );
+    )
+    .await;
     let PermissionRequestOutcome {
         hook_events,
         decision,
@@ -663,13 +672,14 @@ pub(crate) async fn run_permission_request_observer_hooks(
 ) {
     let request =
         permission_request_hook_request(sess, review_context, run_id_suffix, payload).await;
-    let hooks = with_tool_environment_hooks(
+    let hooks = with_tool_environment_hooks_for_dispatch(
         sess,
         review_context.turn(),
         review_context.environments(),
         &[target_environment],
         /*tool_cwd*/ None,
-    );
+    )
+    .await;
     let PermissionRequestOutcome {
         hook_events,
         decision,
@@ -693,13 +703,14 @@ pub(crate) async fn run_post_tool_use_hooks(
 ) -> PostToolUseOutcome {
     let turn_context = &step_context.turn;
     let is_patch = payload.tool_name == HookToolName::apply_patch();
-    let hooks = with_tool_environment_hooks(
+    let hooks = with_tool_environment_hooks_for_dispatch(
         sess,
         turn_context,
         &step_context.environments,
         target_environments,
         payload.tool_cwd.as_ref().filter(|_| is_patch),
-    );
+    )
+    .await;
     let tool_target_is_remote =
         tool_target_is_remote(&step_context.environments, target_environments, is_patch);
     let request = PostToolUseRequest {
@@ -820,7 +831,8 @@ pub(crate) async fn run_turn_stop_hooks(
         target,
     };
     let executor_hook_sources = step_context.executor_hook_sources.clone();
-    let hooks = with_environment_hooks(sess, turn_context, &step_context.environments)
+    let hooks = with_environment_hooks_for_dispatch(sess, turn_context, &step_context.environments)
+        .await
         .with_executor_hooks(executor_hook_sources);
     emit_hook_started_events(sess, turn_context, hooks.preview_stop(&request)).await;
 
@@ -846,12 +858,20 @@ pub(crate) async fn run_session_end_hooks(sess: &Arc<Session>) {
             .session_end
             .is_empty()
     });
-    if !has_environment_end_hooks && sess.hooks().preview_session_end().is_empty() {
+    let session_hooks = sess.hooks_for_dispatch().await;
+    if !has_environment_end_hooks && session_hooks.preview_session_end().is_empty() {
         return;
     }
 
     let turn_context = sess.new_default_turn().await;
-    let hooks = with_environment_hooks(sess, &turn_context, &environments);
+    let hooks = attach_environment_hooks(
+        &session_hooks,
+        sess,
+        &turn_context,
+        &environments,
+        &[],
+        /*tool_cwd*/ None,
+    );
     let preview_runs = hooks.preview_session_end();
     if preview_runs.is_empty() {
         return;
@@ -895,11 +915,21 @@ pub(crate) async fn run_turn_interrupt_hooks(
         .map(|step| step.executor_hook_sources.clone())
         .unwrap_or_default();
     let has_executor_hooks = !executor_hook_sources.is_empty();
+    let session_hooks = sess.hooks_for_dispatch().await;
     let hooks = last_known_step_context
         .as_deref()
         .map_or_else(
-            || (*sess.hooks()).clone(),
-            |step| with_environment_hooks(sess, &step.turn, &step.environments),
+            || (*session_hooks).clone(),
+            |step| {
+                attach_environment_hooks(
+                    &session_hooks,
+                    sess,
+                    &step.turn,
+                    &step.environments,
+                    &[],
+                    /*tool_cwd*/ None,
+                )
+            },
         )
         .with_executor_hooks(executor_hook_sources);
     let preview_runs = hooks.preview_interrupt();
@@ -942,11 +972,12 @@ pub(crate) async fn run_pre_compact_hooks(
         model: turn_context.model_info().slug.clone(),
         trigger: compaction_trigger_label(trigger).to_string(),
     };
-    let hooks = with_environment_hooks(
+    let hooks = with_environment_hooks_for_dispatch(
         sess,
         turn_context,
         &turn_context.initial_environments.refresh_readiness(),
-    );
+    )
+    .await;
     let preview_runs = hooks.preview_pre_compact(&request);
     emit_hook_started_events(sess, turn_context, preview_runs).await;
 
@@ -984,11 +1015,12 @@ pub(crate) async fn run_post_compact_hooks(
         model: turn_context.model_info().slug.clone(),
         trigger: compaction_trigger_label(trigger).to_string(),
     };
-    let hooks = with_environment_hooks(
+    let hooks = with_environment_hooks_for_dispatch(
         sess,
         turn_context,
         &turn_context.initial_environments.refresh_readiness(),
-    );
+    )
+    .await;
     let preview_runs = hooks.preview_post_compact(&request);
     emit_hook_started_events(sess, turn_context, preview_runs).await;
 
@@ -1108,11 +1140,12 @@ pub(crate) async fn inspect_pending_input(
                     .filter_map(ResolvedUserInput::as_text)
                     .collect(),
             };
-            let hooks = with_environment_hooks(
+            let hooks = with_environment_hooks_for_dispatch(
                 sess,
                 turn_context,
                 &turn_context.initial_environments.refresh_readiness(),
-            );
+            )
+            .await;
             let preview_runs = hooks.preview_user_prompt_submit(&request);
             run_context_injecting_hook(
                 sess,
@@ -1550,7 +1583,10 @@ fn compaction_trigger_label(value: CompactionTrigger) -> &'static str {
     }
 }
 
-fn hooks_for_model_request(session: &Arc<Session>, step: &StepContext) -> Arc<codex_hooks::Hooks> {
+async fn hooks_for_model_request(
+    session: &Arc<Session>,
+    step: &StepContext,
+) -> Arc<codex_hooks::Hooks> {
     match step.turn.session_source {
         SessionSource::Internal(InternalSessionSource::MemoryConsolidation)
         | SessionSource::SubAgent(SubAgentSource::MemoryConsolidation) => Arc::new(
@@ -1558,11 +1594,9 @@ fn hooks_for_model_request(session: &Arc<Session>, step: &StepContext) -> Arc<co
                 .hooks()
                 .for_memory_consolidation(step.executor_hook_sources.clone()),
         ),
-        _ => Arc::new(with_environment_hooks(
-            session,
-            &step.turn,
-            &step.environments,
-        )),
+        _ => Arc::new(
+            with_environment_hooks_for_dispatch(session, &step.turn, &step.environments).await,
+        ),
     }
 }
 

@@ -2780,6 +2780,66 @@ impl Session {
             .await;
     }
 
+    pub(crate) async fn hooks_for_dispatch(&self) -> Arc<Hooks> {
+        let current = self.hooks();
+        if self.isolation == codex_extension_api::SessionIsolation::Explicit
+            || current.stale_plugin_ids().is_empty()
+        {
+            return current;
+        }
+        Box::pin(self.refresh_stale_plugin_hooks()).await
+    }
+
+    async fn refresh_stale_plugin_hooks(&self) -> Arc<Hooks> {
+        let _refresh = self.hook_refresh_lock.lock().await;
+        loop {
+            let current = self.hooks();
+            let stale_plugin_ids = current.stale_plugin_ids();
+            if stale_plugin_ids.is_empty() {
+                return current;
+            }
+            let (config, disabled_plugin_ids) = {
+                let state = self.state.lock().await;
+                (
+                    Arc::clone(&state.session_configuration.original_config_do_not_use),
+                    state.active_disabled_plugin_ids.clone(),
+                )
+            };
+            let environments = self.services.turn_environments.snapshot().await;
+            let (hooks_config, plugin_load_warning_ids) = build_hooks_config_with_warning_ids(
+                config.as_ref(),
+                self.isolation,
+                self.services.plugins_manager.as_ref(),
+                environments.single_local_environment(),
+                &disabled_plugin_ids,
+            )
+            .await;
+            let plugin_hook_states = hooks_config.read_plugin_hook_states().await;
+            let resolved = current
+                .resolve_stale_plugin_hooks(
+                    &stale_plugin_ids,
+                    &hooks_config,
+                    plugin_hook_states,
+                    &plugin_load_warning_ids,
+                )
+                .await;
+
+            let state = self.state.lock().await;
+            if Arc::ptr_eq(
+                &state.session_configuration.original_config_do_not_use,
+                &config,
+            ) && state.active_disabled_plugin_ids == disabled_plugin_ids
+            {
+                if let Some(resolved) = resolved {
+                    let updated = Arc::new(resolved);
+                    self.services.hooks.store(Arc::clone(&updated));
+                    return updated;
+                }
+                return current;
+            }
+        }
+    }
+
     async fn refresh_hooks_with_plugin_state(
         &self,
         mut config: Arc<Config>,
@@ -7090,6 +7150,24 @@ async fn build_hooks_config(
     environment: Option<&TurnEnvironment>,
     disabled_plugin_ids: &[String],
 ) -> HooksConfig {
+    build_hooks_config_with_warning_ids(
+        config,
+        isolation,
+        plugins_manager,
+        environment,
+        disabled_plugin_ids,
+    )
+    .await
+    .0
+}
+
+async fn build_hooks_config_with_warning_ids(
+    config: &Config,
+    isolation: codex_extension_api::SessionIsolation,
+    plugins_manager: &PluginsManager,
+    environment: Option<&TurnEnvironment>,
+    disabled_plugin_ids: &[String],
+) -> (HooksConfig, HashSet<String>) {
     // TODO(anp): Keep the local shell for host hooks when remote environments are also selected.
     let (hook_shell_program, hook_shell_argv) = environment
         .and_then(|environment| environment.shell.as_ref())
@@ -7109,17 +7187,24 @@ async fn build_hooks_config(
         shell_args: hook_shell_argv,
         ..Default::default()
     };
+    let mut plugin_load_warning_ids = HashSet::new();
     if !hooks.managed_only {
         let plugins_input = config.plugins_config_input();
         let plugin_outcome = plugins_manager
             .plugins_for_config(&plugins_input)
             .await
             .without_plugins(disabled_plugin_ids);
+        plugin_load_warning_ids = plugin_outcome
+            .plugins()
+            .iter()
+            .filter(|plugin| plugin.is_active() && !plugin.hook_load_warnings.is_empty())
+            .map(|plugin| plugin.config_name.clone())
+            .collect();
         hooks.legacy_notify_argv = config.notify.clone();
         hooks.plugin_hook_sources = plugin_outcome.effective_plugin_hook_sources();
         hooks.plugin_hook_load_warnings = plugin_outcome.effective_plugin_hook_warnings();
     }
-    hooks
+    (hooks, plugin_load_warning_ids)
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ use crate::engine::ClaudeHooksEngine;
 use crate::engine::CommandShell;
 use crate::engine::ConfiguredHandler;
 use crate::engine::ConfiguredHandlerKind;
+use crate::engine::HandlerSourcePath;
 use crate::engine::HookListEntry;
 use crate::engine::command_runner::CommandHookRuntime;
 use crate::engine::discovery::DiscoveryMode;
@@ -41,10 +42,14 @@ use codex_protocol::ThreadId;
 use codex_protocol::protocol::HookCompletedEvent;
 use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::HookExecutionMode;
+use codex_protocol::protocol::HookSource;
+use codex_protocol::protocol::HookTrustStatus;
 use codex_protocol::shell_environment::scrub_non_inheritable_env_vars;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
@@ -163,6 +168,261 @@ impl Hooks {
             && self.plugin_hook_load_warnings.as_ref()
                 == config.plugin_hook_load_warnings.as_slice()
             && plugin_hook_states.is_none_or(|states| states == self.plugin_hook_states.as_ref())
+    }
+
+    /// Returns plugin IDs whose admitted handlers pin a plugin root that is
+    /// missing or not a real directory (e.g., deleted or replaced by a symlink).
+    pub fn stale_plugin_ids(&self) -> HashSet<String> {
+        let admitted_source_paths: HashSet<&Path> = self
+            .engine
+            .handlers
+            .iter()
+            .filter(|handler| handler.source == HookSource::Plugin)
+            .filter_map(|handler| match &handler.source_path {
+                HandlerSourcePath::Local(path) => Some(path.as_path()),
+                HandlerSourcePath::Environment { .. }
+                | HandlerSourcePath::ExecutorScoped { .. } => None,
+            })
+            .collect();
+        if admitted_source_paths.is_empty() {
+            return HashSet::new();
+        }
+
+        let mut root_is_dir: HashMap<&Path, bool> = HashMap::new();
+        let mut stale = HashSet::new();
+        for source in self.plugin_hook_sources.iter() {
+            if !admitted_source_paths.contains(source.source_path.as_path()) {
+                continue;
+            }
+            let is_dir = *root_is_dir
+                .entry(source.plugin_root.as_path())
+                .or_insert_with(|| {
+                    std::fs::symlink_metadata(source.plugin_root.as_path())
+                        .is_ok_and(|meta| meta.is_dir())
+                });
+            if !is_dir {
+                stale.insert(source.plugin_id.as_key());
+            }
+        }
+        stale
+    }
+
+    /// Re-resolves only `stale_plugin_ids` from `config` and `plugin_hook_states`,
+    /// adopting a stale plugin's currently installed version only when its root
+    /// is a real directory, discovery has no load/fingerprint errors, and every
+    /// enabled hook in that version passes side-effect-free trust verification
+    /// (preserving builtin-only behavior when the hooks feature is disabled).
+    ///
+    /// Stale plugins that were removed, failed fingerprinting/loading, have zero
+    /// admitted handlers, or have any enabled untrusted/modified hook retain
+    /// their original pinned handlers unchanged so execution fails closed.
+    pub async fn resolve_stale_plugin_hooks(
+        &self,
+        stale_plugin_ids: &HashSet<String>,
+        config: &HooksConfig,
+        plugin_hook_states: Option<HashMap<String, HookStateToml>>,
+        plugin_load_warning_ids: &HashSet<String>,
+    ) -> Option<Self> {
+        if stale_plugin_ids.is_empty() || config.managed_only {
+            return None;
+        }
+        let feature_enabled = self.engine.enabled && config.feature_enabled;
+        let mut sources_by_plugin: HashMap<String, Vec<PluginHookSource>> = HashMap::new();
+        for source in &config.plugin_hook_sources {
+            let plugin_id = source.plugin_id.as_key();
+            if stale_plugin_ids.contains(&plugin_id) {
+                sources_by_plugin
+                    .entry(plugin_id)
+                    .or_default()
+                    .push(source.clone());
+            }
+        }
+        if sources_by_plugin.is_empty() {
+            return None;
+        }
+
+        let start_display_order = self
+            .engine
+            .hook_entries
+            .iter()
+            .map(|entry| entry.display_order)
+            .chain(
+                self.engine
+                    .handlers
+                    .iter()
+                    .map(|handler| handler.display_order),
+            )
+            .max()
+            .map_or(0, |order| order.saturating_add(1));
+        let config_layer_stack = config.config_layer_stack.clone();
+        let bypass_hook_trust = config.bypass_hook_trust;
+        let plugin_load_warning_ids = plugin_load_warning_ids.clone();
+        let evaluation_states = plugin_hook_states.clone();
+        let candidates = tokio::task::spawn_blocking(move || {
+            let mut next_display_order = start_display_order;
+            let mut resolved = Vec::new();
+            let mut plugin_ids: Vec<String> = sources_by_plugin.keys().cloned().collect();
+            plugin_ids.sort();
+            for plugin_id in plugin_ids {
+                if plugin_load_warning_ids.contains(&plugin_id) {
+                    continue;
+                }
+                let Some(sources) = sources_by_plugin.remove(&plugin_id) else {
+                    continue;
+                };
+                if sources.is_empty()
+                    || !sources.iter().all(|source| {
+                        std::fs::symlink_metadata(source.plugin_root.as_path())
+                            .is_ok_and(|meta| meta.is_dir())
+                    })
+                {
+                    continue;
+                }
+                let mut discovered = crate::engine::discovery::discover_plugin_hooks_verified(
+                    config_layer_stack.as_ref(),
+                    sources.clone(),
+                    bypass_hook_trust,
+                    evaluation_states.as_ref(),
+                    next_display_order,
+                );
+                if feature_enabled && !discovered.required_load_errors.is_empty() {
+                    continue;
+                }
+                if !feature_enabled {
+                    discovered.handlers.retain(|handler| handler.builtin);
+                    discovered.hook_entries.clear();
+                    discovered.warnings.clear();
+                    if discovered.handlers.is_empty() {
+                        continue;
+                    }
+                } else {
+                    let has_untrusted_enabled = discovered.hook_entries.iter().any(|entry| {
+                        entry.enabled
+                            && !entry.builtin
+                            && !bypass_hook_trust
+                            && !matches!(
+                                entry.trust_status,
+                                HookTrustStatus::Managed | HookTrustStatus::Trusted
+                            )
+                    });
+                    if has_untrusted_enabled || discovered.handlers.is_empty() {
+                        continue;
+                    }
+                }
+                next_display_order = discovered
+                    .hook_entries
+                    .iter()
+                    .map(|entry| entry.display_order)
+                    .chain(
+                        discovered
+                            .handlers
+                            .iter()
+                            .map(|handler| handler.display_order),
+                    )
+                    .max()
+                    .map_or(next_display_order, |order| order.saturating_add(1));
+                resolved.push((
+                    plugin_id,
+                    sources,
+                    discovered.handlers,
+                    discovered.hook_entries,
+                ));
+            }
+            resolved
+        })
+        .await
+        .ok()?;
+
+        if candidates.is_empty() {
+            return None;
+        }
+
+        let resolved_ids: HashSet<&str> = candidates
+            .iter()
+            .map(|(plugin_id, _, _, _)| plugin_id.as_str())
+            .collect();
+        let old_source_paths: HashSet<&Path> = self
+            .plugin_hook_sources
+            .iter()
+            .filter(|source| resolved_ids.contains(source.plugin_id.as_key().as_str()))
+            .map(|source| source.source_path.as_path())
+            .collect();
+        let old_entry_keys: Vec<String> = self
+            .engine
+            .hook_entries
+            .iter()
+            .filter(|entry| {
+                entry
+                    .plugin_id
+                    .as_deref()
+                    .is_some_and(|id| resolved_ids.contains(id))
+            })
+            .map(|entry| entry.key.clone())
+            .collect();
+
+        let mut updated = self.clone();
+        {
+            let handlers = Arc::make_mut(&mut updated.engine.handlers);
+            handlers.retain(|handler| {
+                if handler.source != HookSource::Plugin {
+                    return true;
+                }
+                match &handler.source_path {
+                    HandlerSourcePath::Local(path) => !old_source_paths.contains(path.as_path()),
+                    HandlerSourcePath::Environment { .. }
+                    | HandlerSourcePath::ExecutorScoped { .. } => true,
+                }
+            });
+            for (_, _, new_handlers, _) in &candidates {
+                handlers.extend(new_handlers.iter().cloned());
+            }
+        }
+        if feature_enabled {
+            let hook_entries = Arc::make_mut(&mut updated.engine.hook_entries);
+            hook_entries.retain(|entry| {
+                !entry
+                    .plugin_id
+                    .as_deref()
+                    .is_some_and(|id| resolved_ids.contains(id))
+            });
+            for (_, _, _, new_entries) in &candidates {
+                hook_entries.extend(new_entries.iter().cloned());
+            }
+        } else {
+            Arc::make_mut(&mut updated.engine.hook_entries).clear();
+        }
+        {
+            let mut sources: Vec<PluginHookSource> = updated
+                .plugin_hook_sources
+                .iter()
+                .filter(|source| !resolved_ids.contains(source.plugin_id.as_key().as_str()))
+                .cloned()
+                .collect();
+            for (_, new_sources, _, _) in &candidates {
+                sources.extend(new_sources.iter().cloned());
+            }
+            updated.plugin_hook_sources = sources.into();
+        }
+        if feature_enabled {
+            let effective_states = plugin_hook_states.unwrap_or_else(|| {
+                crate::hook_states_from_stack(config.config_layer_stack.as_ref())
+            });
+            let mut next_states = (*updated.plugin_hook_states).clone();
+            for key in old_entry_keys {
+                next_states.remove(&key);
+            }
+            for (_, _, _, new_entries) in &candidates {
+                for entry in new_entries {
+                    if let Some(state) = effective_states.get(&entry.key) {
+                        next_states.insert(entry.key.clone(), state.clone());
+                    } else {
+                        next_states.remove(&entry.key);
+                    }
+                }
+            }
+            updated.plugin_hook_states = Arc::new(next_states);
+        }
+        Some(updated)
     }
 
     /// Adds only owner-admitted requirements hooks; execution remains scoped to their environment.
