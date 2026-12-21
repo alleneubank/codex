@@ -490,6 +490,48 @@ async fn payload_includes_auto_permissions_mode() {
 }
 
 #[tokio::test]
+async fn payload_includes_auto_permissions_mode_for_legacy_workspace_write_auto_review() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let (mut chat, _app_event_tx, _rx, _op_rx) =
+        crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
+    let cwd = tempdir.path().to_path_buf().abs();
+    chat.config.cwd = cwd.clone();
+    chat.current_cwd = PathUri::from_abs_path(&chat.config.cwd);
+    chat.config.permissions.set_workspace_roots(vec![cwd]);
+    chat.set_approval_policy(AskForApproval::OnRequest);
+    chat.set_approvals_reviewer(ApprovalsReviewer::AutoReview);
+    chat.set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::legacy(
+        PermissionProfile::from_runtime_permissions(
+            &codex_protocol::permissions::FileSystemSandboxPolicy::workspace_write(
+                &[],
+                /*exclude_tmpdir_env_var*/ false,
+                /*exclude_slash_tmp*/ false,
+            )
+            .with_workspace_write_cwd(tempdir.path()),
+            codex_protocol::permissions::NetworkSandboxPolicy::Restricted,
+        ),
+    ))
+    .expect("materialized legacy workspace-write permission profile should be accepted");
+
+    let payload = chat.custom_status_line_payload(tempdir.path());
+
+    assert_eq!(payload.pointer("/permissions/mode"), Some(&json!("auto")));
+    assert_eq!(payload.pointer("/permissions/label"), Some(&json!("Auto")));
+    assert_eq!(
+        payload.pointer("/permissions/approvals_reviewer"),
+        Some(&json!("auto_review"))
+    );
+    assert_eq!(
+        payload.pointer("/permissions/approval_policy"),
+        Some(&json!("on-request"))
+    );
+    assert_eq!(
+        payload.pointer("/permissions/active_profile_id"),
+        Some(&json!(null))
+    );
+}
+
+#[tokio::test]
 async fn service_tier_toggle_refreshes_custom_status_line_payload() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let runner = FakeStatusLineRunner::new(vec![
