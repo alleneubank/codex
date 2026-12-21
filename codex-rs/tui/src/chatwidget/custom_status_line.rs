@@ -303,16 +303,18 @@ impl ChatWidget {
 
     fn custom_status_line_permissions_snapshot(&self) -> Value {
         let approval_policy = AskForApproval::from(self.config.permissions.approval_policy.value());
-        let permission_profile = self.config.permissions.effective_permission_profile();
+        let effective_permission_profile = self.config.permissions.effective_permission_profile();
         let active_permission_profile = self.config.permissions.active_permission_profile();
         let approvals_reviewer = self.config.approvals_reviewer;
-        let yolo = has_yolo_permissions(approval_policy, &permission_profile);
+        let yolo = has_yolo_permissions(approval_policy, &effective_permission_profile);
+        let cwd = self.status_line_workspace_cwd();
         let mode = custom_status_line_permission_mode(
             approval_policy,
             approvals_reviewer,
-            &permission_profile,
+            &effective_permission_profile,
             active_permission_profile.as_ref(),
             yolo,
+            &cwd,
         );
 
         json!({
@@ -326,9 +328,9 @@ impl ChatWidget {
             "active_profile_extends": active_permission_profile
                 .as_ref()
                 .and_then(|profile| profile.extends.as_deref()),
-            "file_system": permission_profile_file_system_label(&permission_profile),
-            "network": permission_profile.network_sandbox_policy().to_string(),
-            "enforcement": permission_profile.enforcement(),
+            "file_system": permission_profile_file_system_label(&effective_permission_profile),
+            "network": effective_permission_profile.network_sandbox_policy().to_string(),
+            "enforcement": effective_permission_profile.enforcement(),
             "yolo": yolo,
         })
     }
@@ -506,6 +508,7 @@ fn custom_status_line_permission_mode(
     permission_profile: &PermissionProfile,
     active_permission_profile: Option<&ActivePermissionProfile>,
     yolo: bool,
+    cwd: &Path,
 ) -> CustomStatusLinePermissionMode {
     if yolo {
         return CustomStatusLinePermissionMode {
@@ -519,6 +522,7 @@ fn custom_status_line_permission_mode(
         permission_profile,
         BUILT_IN_PERMISSION_PROFILE_READ_ONLY,
         PermissionProfile::read_only,
+        cwd,
     ) {
         return CustomStatusLinePermissionMode {
             id: "read-only",
@@ -531,6 +535,7 @@ fn custom_status_line_permission_mode(
         permission_profile,
         BUILT_IN_PERMISSION_PROFILE_WORKSPACE,
         PermissionProfile::workspace_write,
+        cwd,
     ) && approval_policy == AskForApproval::OnRequest
     {
         return match approvals_reviewer {
@@ -570,9 +575,21 @@ fn matches_builtin_profile(
     permission_profile: &PermissionProfile,
     builtin_id: &str,
     builtin_profile: fn() -> PermissionProfile,
+    cwd: &Path,
 ) -> bool {
-    active_permission_profile.is_some_and(|profile| profile.id == builtin_id)
-        || permission_profile == &builtin_profile()
+    match active_permission_profile {
+        Some(profile) => profile.id == builtin_id,
+        None => {
+            let expected = builtin_profile();
+            permission_profile == &expected
+                || (matches!(permission_profile, PermissionProfile::Managed { .. })
+                    && permission_profile.network_sandbox_policy()
+                        == expected.network_sandbox_policy()
+                    && permission_profile
+                        .file_system_sandbox_policy()
+                        .is_semantically_equivalent_to(&expected.file_system_sandbox_policy(), cwd))
+        }
+    }
 }
 
 fn truncate_goal_objective(objective: &str) -> String {
