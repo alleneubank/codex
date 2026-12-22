@@ -277,7 +277,9 @@ impl codex_login::ExternalAuth for RotatingAuth {
 
 #[tokio::test]
 async fn custom_provider_uses_build_version_only_for_openai_destinations() {
-    let version = Some(env!("CARGO_PKG_VERSION"));
+    let pinned_version = include_str!("../../fork-version.txt").trim_ascii();
+    assert_ne!(pinned_version, "0.0.0");
+    let version = Some(pinned_version);
     for (url, configured, expected) in [
         ("https://api.openai.com/v1", None, version),
         ("https://chatgpt.com/backend-api/codex", None, version),
@@ -308,6 +310,31 @@ async fn custom_provider_uses_build_version_only_for_openai_destinations() {
             .get("version")
             .map(|value| value.to_str().unwrap());
         assert_eq!(actual, expected, "{url}");
+    }
+}
+
+#[tokio::test]
+async fn openai_provider_sends_pinned_version_header_on_requests() {
+    let pinned_version = include_str!("../../fork-version.txt").trim_ascii();
+    assert_ne!(pinned_version, "0.0.0");
+    for auth in [
+        CodexAuth::create_dummy_chatgpt_auth_for_testing(),
+        CodexAuth::from_api_key("test-key"),
+    ] {
+        let provider = create_model_provider(
+            ModelProviderInfo::create_openai_provider(/*base_url*/ None),
+            Some(AuthManager::from_auth_for_testing(auth)),
+        );
+        let (api_provider, _) = provider
+            .request_provider_and_auth(/*scope*/ None)
+            .await
+            .unwrap();
+        let request = api_provider.build_request(http::Method::POST, "responses");
+        let actual = request
+            .headers
+            .get("version")
+            .map(|value| value.to_str().unwrap());
+        assert_eq!(actual, Some(pinned_version), "{}", api_provider.base_url);
     }
 }
 

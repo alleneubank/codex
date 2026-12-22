@@ -677,7 +677,9 @@ impl ModelProvider for ConfiguredModelProvider {
             if codex_http_client::is_openai_api_url(&provider.base_url) {
                 provider.headers.insert(
                     "version",
-                    http::HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+                    http::HeaderValue::from_static(
+                        include_str!("../../fork-version.txt").trim_ascii(),
+                    ),
                 );
             }
             Ok((provider, resolved))
