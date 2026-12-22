@@ -49,6 +49,18 @@ bash .github/scripts/fork-release.sh roll
 The dry run prints the immutable candidate identity and the explicit build and publication
 commands. Publishing remains a separate human-authorized action.
 
+Before publishing, extract each built platform bundle (`aarch64-apple-darwin` on the macOS builder
+and `x86_64-unknown-linux-musl` in the builder container or a Linux host) and verify that each
+binary completes a live model turn against the current models:
+
+```sh
+<extracted>/bin/codex exec --ephemeral --skip-git-repo-check --sandbox read-only --effort low \
+  -m <model> 'Reply with exactly: ok'
+```
+
+Do not publish if either platform binary fails a live turn or if login credentials are unavailable
+to run the check.
+
 `CODEX_FORK_RELEASE_BUILD_ROOT` selects an absolute directory for release scratch files and macOS
 Cargo output. It defaults to `codex-rs/target`; Linux Cargo caches stay in the named Docker volumes.
 Bundle placement uses `--output-dir` independently.
