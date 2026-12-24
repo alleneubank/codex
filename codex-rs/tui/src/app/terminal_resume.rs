@@ -22,6 +22,8 @@ use codex_protocol::openai_models::ReasoningEffort;
 use codex_terminal_detection::TerminalName;
 use codex_terminal_detection::terminal_info;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_cli::ApprovalModeCliArg;
+use codex_utils_cli::SandboxModeCliArg;
 use codex_utils_home_dir::find_auth_home_for_path;
 use codex_utils_path_uri::PathUri;
 use sha2::Digest as _;
@@ -31,6 +33,8 @@ use sha2::Sha256;
 const MAX_REPORT_BYTES: usize = 2048;
 const FRAMING_BYTES: usize = "\x1b]7577;:mac=\x1b\\".len() + 64;
 const YOLO_FLAG: &str = "--yolo";
+/// The tightest launch: replaying it can only narrow what the chat may do.
+const READ_ONLY_ARGS: [&str; 4] = ["--sandbox", "read-only", "--ask-for-approval", "never"];
 const CONFIG_FLAG: &str = "--config";
 const REX_CODEX_HOME_FLAG: &str = "--rex-codex-home";
 const REX_CODEX_AUTH_HOME_FLAG: &str = "--rex-codex-auth-home";
@@ -98,6 +102,7 @@ impl RexHomes {
 #[derive(Clone)]
 struct RexOptions {
     yolo: bool,
+    read_only: bool,
     search: bool,
     model: Option<String>,
     config: Vec<String>,
@@ -106,6 +111,7 @@ struct RexOptions {
 impl RexOptions {
     fn new(
         yolo: bool,
+        read_only: bool,
         search: bool,
         model: Option<&str>,
         overrides: &[(String, toml::Value)],
@@ -149,6 +155,7 @@ impl RexOptions {
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             yolo,
+            read_only,
             search,
             model: model.map(str::to_owned),
             config,
@@ -159,6 +166,12 @@ impl RexOptions {
         self.yolo
             .then_some(YOLO_FLAG)
             .into_iter()
+            .chain(
+                self.read_only
+                    .then_some(READ_ONLY_ARGS)
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(self.search.then_some("--search"))
             .chain(
                 self.model
@@ -261,6 +274,10 @@ impl crate::Cli {
         mut launch: Launch,
         context: &StartupContext<'_>,
     ) -> Option<Launch> {
+        let yolo = self.dangerously_bypass_approvals_and_sandbox;
+        let read_only = !yolo
+            && matches!(self.sandbox_mode, Some(SandboxModeCliArg::ReadOnly))
+            && matches!(self.approval_policy, Some(ApprovalModeCliArg::Never));
         // These launch settings cannot be reconstructed by the reported command.
         if context.explicit_remote
             || context.workload_identity
@@ -268,8 +285,7 @@ impl crate::Cli {
             || context.explicit_exec_server
             || self.oss
             || self.config_profile_v2.is_some()
-            || self.sandbox_mode.is_some()
-            || self.approval_policy.is_some()
+            || (!read_only && (self.sandbox_mode.is_some() || self.approval_policy.is_some()))
             || self.initial_approval_preset.is_some()
             || !self.add_dir.is_empty()
             || self.strict_config
@@ -278,13 +294,13 @@ impl crate::Cli {
             return None;
         }
 
-        let yolo = self.dangerously_bypass_approvals_and_sandbox;
-        if yolo || launch.rex_homes.is_some() {
+        if yolo || read_only || launch.rex_homes.is_some() {
             if !launch.rex {
                 return None;
             }
             launch.rex_options = Some(RexOptions::new(
                 yolo,
+                read_only,
                 self.web_search,
                 self.model.as_deref(),
                 context.overrides,

@@ -133,6 +133,31 @@ fn unsupported_launch_settings_do_not_produce_a_yolo_record() {
     let mut approval = crate::Cli::parse_from(["codex"]);
     approval.approval_policy = Some(ApprovalModeCliArg::Never);
     assert!(command(&approval, launch.clone(), context).is_empty());
+
+    let reported = |cli: &crate::Cli| {
+        cli.eligible_terminal_launch(launch.clone(), &context)
+            .and_then(|launch| launch.rex_options)
+            .map(|options| options.args().map(str::to_owned).collect::<Vec<_>>())
+    };
+    let mut read_only = approval.clone();
+    read_only.sandbox_mode = Some(SandboxModeCliArg::ReadOnly);
+    assert_eq!(
+        reported(&read_only),
+        Some(
+            ["--sandbox", "read-only", "--ask-for-approval", "never"]
+                .map(String::from)
+                .to_vec()
+        )
+    );
+    for (sandbox_mode, approval_policy) in [
+        (SandboxModeCliArg::WorkspaceWrite, ApprovalModeCliArg::Never),
+        (SandboxModeCliArg::ReadOnly, ApprovalModeCliArg::OnRequest),
+    ] {
+        let mut looser = read_only.clone();
+        looser.sandbox_mode = Some(sandbox_mode);
+        looser.approval_policy = Some(approval_policy);
+        assert_eq!(reported(&looser), None);
+    }
     launch.rex = false;
     assert!(command(&cli, launch, context).is_empty());
 }
@@ -335,7 +360,13 @@ async fn yolo_reports_only_while_the_primary_grant_matches_the_launch() -> color
     let project = tempfile::tempdir()?;
     let bin = tempfile::tempdir()?;
     let mut launch = launch(TOKEN.into(), &bin.path().canonicalize()?.join("codex")).unwrap();
-    launch.rex_options = RexOptions::new(/*yolo*/ true, /*search*/ false, None, &[]);
+    launch.rex_options = RexOptions::new(
+        /*yolo*/ true,
+        /*read_only*/ false,
+        /*search*/ false,
+        None,
+        &[],
+    );
     let mut reporter = Reporter::new(launch.clone());
     let mut app = crate::app::test_support::make_test_app().await;
     let mut parent = confirmed_session(project.path());
